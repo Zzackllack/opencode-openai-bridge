@@ -1,0 +1,37 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+/**
+ * Everything the bridge needs is either a constant copied from a real OpenCode
+ * request or an env override. The project hash identifies a workspace to the
+ * gateway; reusing one is enough, it does not have to match anything local.
+ */
+export const config = {
+  port: Number(process.env.PORT ?? 8787),
+
+  upstream: process.env.OPENCODE_UPSTREAM ?? 'https://opencode.ai/inference/openai/v1',
+  modelsUrl: process.env.OPENCODE_MODELS_URL ?? 'https://opencode.ai/inference/v1/models',
+
+  project: process.env.OPENCODE_PROJECT ?? '431d3db3572a199697edebe732be838d8d15aed5',
+  userAgent: process.env.OPENCODE_UA ?? 'opencode/latest/2.0.29/cli',
+
+  // `opencode run` is only used to mint a session id; the model itself is irrelevant.
+  mintModel: process.env.OPENCODE_MINT_MODEL ?? 'opencode/big-pickle',
+  mintTimeoutMs: Number(process.env.OPENCODE_MINT_TIMEOUT_MS ?? 120_000),
+
+  // A session survives far longer than this in practice, but re-minting is cheap
+  // and keeps the bridge working if the gateway starts rejecting old ids.
+  sessionTtlMs: Number(process.env.OPENCODE_SESSION_TTL_MS ?? 30 * 60 * 1000),
+
+  // Escape hatch for containers without the CLI: paste a session id you captured
+  // from a real `opencode` request (`x-opencode-session` header).
+  staticSession: process.env.OPENCODE_SESSION ?? null,
+
+  dbPath: process.env.OPENCODE_DB ?? join(homedir(), '.local/share/opencode/opencode.db'),
+
+  debug: process.env.DEBUG === '1',
+};
+
+export function log(...args) {
+  if (config.debug) console.error(new Date().toISOString(), ...args);
+}

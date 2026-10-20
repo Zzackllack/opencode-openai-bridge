@@ -1,0 +1,13 @@
+{
+  "name": "opencode-openai-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenAI-compatible endpoint in front of OpenCode's free inference tier",
+  "scripts": {
+    "start": "node src/server.mjs"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
