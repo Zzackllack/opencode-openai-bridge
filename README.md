@@ -68,10 +68,38 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key="unused")
 ```
 
+## Docker
+
+```sh
+docker compose up -d --build
+curl http://127.0.0.1:8787/health
+```
+
+Publish a different host port with `BRIDGE_PORT=9000 docker compose up -d`.
+
+The image installs the OpenCode CLI as the container user (`node`, uid 1000) and
+pins it through the `OPENCODE_VERSION` build arg. That version is not cosmetic:
+the free-tier gate depends on the client shape of the CLI build, so bump it only
+after re-testing. A named volume keeps `~/.local/share/opencode` — the session
+database — across restarts, which avoids re-minting at boot.
+
+Without compose:
+
+```sh
+docker build -t opencode-openai-bridge .
+docker run -d --name opencode-bridge -p 8787:8787 \
+  -v opencode-data:/home/node/.local/share/opencode \
+  opencode-openai-bridge
+```
+
+The bridge still needs outbound network access at runtime: the CLI fetches the
+model catalog when it mints a session.
+
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `HOST` | `127.0.0.1` (`0.0.0.0` in the image) | listen address |
 | `PORT` | `8787` | listen port |
 | `OPENCODE_PROJECT` | copied hash | `x-opencode-project` header |
 | `OPENCODE_UA` | `opencode/latest/2.0.29/cli` | user agent |

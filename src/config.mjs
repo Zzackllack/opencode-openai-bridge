@@ -7,6 +7,7 @@ import { join } from 'node:path';
  * gateway; reusing one is enough, it does not have to match anything local.
  */
 export const config = {
+  host: process.env.HOST ?? '127.0.0.1',
   port: Number(process.env.PORT ?? 8787),
 
   upstream: process.env.OPENCODE_UPSTREAM ?? 'https://opencode.ai/inference/openai/v1',

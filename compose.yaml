@@ -1,0 +1,28 @@
+services:
+  bridge:
+    build:
+      context: .
+      args:
+        # Must match the CLI version used when the gate was last verified.
+        OPENCODE_VERSION: "2.0.29"
+    image: opencode-openai-bridge:latest
+    container_name: opencode-bridge
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${BRIDGE_PORT:-8787}:8787"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8787"
+      DEBUG: "${DEBUG:-0}"
+      # Escape hatch if the CLI ever stops minting in the container: capture
+      # x-opencode-session from a real request and pin it here.
+      # OPENCODE_SESSION: "ses_..."
+    volumes:
+      # Sessions and the CLI's own state must survive restarts.
+      - opencode-data:/home/node/.local/share/opencode
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  opencode-data:

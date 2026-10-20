@@ -112,7 +112,8 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-server.listen(config.port, '127.0.0.1', () => {
-  console.log(`bridge listening on http://127.0.0.1:${config.port}`);
+server.listen(config.port, config.host, () => {
+  console.log(`bridge listening on http://${config.host}:${config.port}`);
   console.log(`upstream ${config.upstream}`);
+  if (config.staticSession) console.log('using static session from OPENCODE_SESSION');
 });

@@ -1,0 +1,8 @@
+.git
+.gitignore
+node_modules
+*.log
+.env
+venv
+README.md
+compose.yaml
