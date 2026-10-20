@@ -1,7 +1,9 @@
 # OpenCode → OpenAI bridge
 
 A small HTTP proxy that exposes OpenCode's free models through an OpenAI-compatible
-API (`/v1/chat/completions`, `/v1/models`), including **real tool calling**.
+API (`/v1/chat/completions`, `/v1/models`), including **real tool calling**. It also
+forwards the free decision model (`jev-1.13-free`) on `/v1/systemone`, which is a
+different protocol and deliberately not part of the chat catalog.
 
 It is not an agent wrapper. OpenCode is used for exactly one thing: producing a
 session id. Everything else is a plain reverse proxy.
@@ -47,6 +49,53 @@ tokens).
 - mints session ids by starting the CLI only until it writes a session row, then
   killing it (about half a second, no tokens spent on an answer)
 - re-mints once when the gateway answers 403
+
+## Decision models (System One)
+
+`jev-1.13-free` is not an LLM. It evaluates a `state` against typed questions
+and returns probabilities on its own endpoint, which needs no auth and has no
+client-shape gate:
+
+```sh
+curl http://127.0.0.1:8787/v1/systemone \
+  -H 'content-type: application/json' \
+  -d '{
+    "model": "jev-1.13-free",
+    "state": "My order arrived late and the item is damaged. I want a refund.",
+    "questions": {
+      "department": {
+        "type": "choice",
+        "instructions": "Which team should handle this?",
+        "criteria": { "returns": "Refunds or damaged items", "shipping": "Delivery delays" }
+      },
+      "frustration": {
+        "type": "score",
+        "instructions": "How frustrated is the customer?",
+        "criteria": ["Calm", "Frustrated", "Very angry"]
+      },
+      "is_urgent": { "type": "noul", "instructions": "Does this need urgent attention?" }
+    }
+  }'
+```
+
+The answer keeps the question ids:
+
+```json
+{
+  "model": "jev-1.13-free",
+  "answers": {
+    "department": { "type": "choice", "choice": "returns", "confidence": 1 },
+    "frustration": { "type": "score", "score": 0.99, "confidence": 0.98 },
+    "is_urgent": { "type": "noul", "noul": 0.64 }
+  },
+  "usage": { "input_tokens": 407, "output_tokens": 73 }
+}
+```
+
+Decision models are excluded from `/v1/models` by default
+(`OPENCODE_MODELS_EXCLUDE=jev-*`). They cannot answer chat completions, and
+listing them there only makes importers register a model that fails every call.
+A chat request naming one returns a 400 that points at `/v1/systemone`.
 
 ## Run
 
@@ -107,6 +156,8 @@ model catalog when it mints a session.
 | `OPENCODE_SESSION` | – | use a fixed session id instead of minting |
 | `OPENCODE_SESSION_TTL_MS` | `1800000` | re-mint after this age |
 | `OPENCODE_DB` | `~/.local/share/opencode/opencode.db` | where the CLI stores sessions |
+| `OPENCODE_SYSTEMONE_UPSTREAM` | OpenCode System One URL | decision-model endpoint |
+| `OPENCODE_MODELS_EXCLUDE` | `jev-*` | glob list hidden from `/v1/models` |
 | `DEBUG` | – | set to `1` for request logs |
 
 `OPENCODE_SESSION` is the escape hatch for containers without the CLI: capture
@@ -121,5 +172,8 @@ model catalog when it mints a session.
 - Session ids are not signed (mangling the last character still passes) but they
   are not guessable either. They may expire; the bridge re-mints on 403.
 - Free models are "limited time" and rotate.
+- Decision models are not chat models. An OpenAI-only aggregator (FreeLLMAPI,
+  LiteLLM, Open WebUI) can list and route the chat catalog but has no place for
+  a System One call, so `/v1/systemone` is for direct callers.
 - This is reverse-engineering, not a supported integration. It broke once
   already (September 2026) and can break again without notice.

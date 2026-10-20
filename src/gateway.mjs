@@ -42,6 +42,20 @@ export async function callChat(payload, { retry = true } = {}) {
   return res;
 }
 
+/**
+ * Jev is a decision model, not a chat model: it answers typed questions about a
+ * state instead of generating text, on its own endpoint. No auth, no session,
+ * and no client-shape gate — send the System One body and pass the answer back.
+ */
+export async function callSystemOne(payload) {
+  return fetch(config.systemoneUpstream, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(60_000),
+  });
+}
+
 export async function listModels() {
   const res = await fetch(config.modelsUrl, { headers: { accept: 'application/json' } });
   if (!res.ok) {

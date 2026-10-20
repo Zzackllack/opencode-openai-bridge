@@ -12,6 +12,17 @@ export const config = {
 
   upstream: process.env.OPENCODE_UPSTREAM ?? 'https://opencode.ai/inference/openai/v1',
   modelsUrl: process.env.OPENCODE_MODELS_URL ?? 'https://opencode.ai/inference/v1/models',
+  // Decision models (System One) live on a different path and protocol.
+  systemoneUpstream:
+    process.env.OPENCODE_SYSTEMONE_UPSTREAM ?? 'https://opencode.ai/inference/systemone/v1/systemone',
+
+  // Models that exist upstream but cannot answer chat completions. Hidden from
+  // /v1/models so an OpenAI client (or a gateway importing this list) does not
+  // register something that fails on every request.
+  modelsExclude: (process.env.OPENCODE_MODELS_EXCLUDE ?? 'jev-*')
+    .split(',')
+    .map((pattern) => pattern.trim())
+    .filter(Boolean),
 
   project: process.env.OPENCODE_PROJECT ?? '431d3db3572a199697edebe732be838d8d15aed5',
   userAgent: process.env.OPENCODE_UA ?? 'opencode/latest/2.0.29/cli',
