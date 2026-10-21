@@ -10,7 +10,12 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "${BRIDGE_PORT:-8787}:8787"
+      # Host-side bind address. Set BRIDGE_BIND_ADDRESS to the NetBird IP
+      # (100.x.x.x) to keep the published port off every other interface.
+      # The container itself must still listen on 0.0.0.0 (HOST below): an
+      # address that only exists on the host cannot be bound inside the
+      # container's network namespace.
+      - "${BRIDGE_BIND_ADDRESS:-0.0.0.0}:${BRIDGE_PORT:-8787}:8787"
     environment:
       HOST: 0.0.0.0
       PORT: "8787"

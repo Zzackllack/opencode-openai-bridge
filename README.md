@@ -126,6 +126,16 @@ curl http://127.0.0.1:8787/health
 
 Publish a different host port with `BRIDGE_PORT=9000 docker compose up -d`.
 
+To keep the port off public interfaces, bind it to one address:
+
+```sh
+BRIDGE_BIND_ADDRESS=100.100.0.5 docker compose up -d
+```
+
+That is the host-side publish address, not `HOST`. `HOST` is the listen address
+inside the container and has to stay `0.0.0.0`; a NetBird address only exists on
+the host, so binding to it inside the container fails with `EADDRNOTAVAIL`.
+
 The image installs the OpenCode CLI as the container user (`node`, uid 1000) and
 pins it through the `OPENCODE_VERSION` build arg. That version is not cosmetic:
 the free-tier gate depends on the client shape of the CLI build, so bump it only
@@ -148,7 +158,7 @@ model catalog when it mints a session.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `HOST` | `127.0.0.1` (`0.0.0.0` in the image) | listen address |
+| `HOST` | `127.0.0.1` (`0.0.0.0` in the image) | listen address inside the container |
 | `PORT` | `8787` | listen port |
 | `OPENCODE_PROJECT` | copied hash | `x-opencode-project` header |
 | `OPENCODE_UA` | `opencode/latest/2.0.29/cli` | user agent |
@@ -162,6 +172,10 @@ model catalog when it mints a session.
 
 `OPENCODE_SESSION` is the escape hatch for containers without the CLI: capture
 `x-opencode-session` from a real request once and pin it.
+
+`BRIDGE_BIND_ADDRESS` and `BRIDGE_PORT` in `compose.yaml` are Compose variables,
+not container settings: they pick the host address and port the container is
+published on.
 
 ## Limitations
 
