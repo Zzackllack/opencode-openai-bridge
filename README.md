@@ -1,12 +1,29 @@
 # OpenCode → OpenAI bridge
 
-A small HTTP proxy that exposes OpenCode's free models through an OpenAI-compatible
-API (`/v1/chat/completions`, `/v1/models`), including **real tool calling**. It also
+A small HTTP proxy for OpenCode inference and OpenCode Go. It provides an
+OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`), including **real tool calling**. It also
 forwards the free decision model (`jev-1.13-free`) on `/v1/systemone`, which is a
 different protocol and deliberately not part of the chat catalog.
 
-It is not an agent wrapper. OpenCode is used for exactly one thing: producing a
-session id. Everything else is a plain reverse proxy.
+## API keys and OpenCode Go
+
+- Set `BRIDGE_API_KEY` to a random secret, for example one generated with
+  `openssl rand -hex 32`. Clients send that key as an OpenAI bearer token.
+  `/health` stays open for container probes.
+- Set `OPENCODE_GO_API_KEY` on the bridge to an API key from your Go-enabled
+  OpenCode Console workspace. Keep it separate from the client key.
+- Models discovered from Go appear as `go-<model-id>`, for example
+  `go-kimi-k3`. They use the authenticated Go endpoint. Clients can send
+  `x-opencode-session` to share a session across calls in one conversation.
+  The bridge uses a fresh ID for requests without a session header.
+
+For Mira, put the bridge key in `MIRA_LLM_API_KEY` and select a `go-` model
+for indexing and review. If you used an existing client with a placeholder
+key such as `unused`, replace it with the bridge key. Go limits and any
+pay-as-you-go Extra Usage are managed in the OpenCode Console.
+
+[OpenCode Go](https://opencode.ai/docs/console/go/) ·
+[OpenCode client endpoints](https://opencode.ai/docs/console/harnesses#base-urls)
 
 ## Why this shape
 
@@ -58,6 +75,7 @@ client-shape gate:
 
 ```sh
 curl http://127.0.0.1:8787/v1/systemone \
+  -H "Authorization: Bearer $BRIDGE_API_KEY" \
   -H 'content-type: application/json' \
   -d '{
     "model": "jev-1.13-free",
@@ -100,12 +118,12 @@ A chat request naming one returns a 400 that points at `/v1/systemone`.
 ## Run
 
 ```sh
-opencode --version        # the CLI must be installed and usable without login
-node src/server.mjs       # needs Node >= 22.5 for node:sqlite
+node --env-file=.env src/server.mjs  # needs Node >= 22.5 for node:sqlite
 ```
 
 ```sh
 curl http://127.0.0.1:8787/v1/chat/completions \
+  -H "Authorization: Bearer $BRIDGE_API_KEY" \
   -H 'content-type: application/json' \
   -d '{"model":"big-pickle","messages":[{"role":"user","content":"hi"}]}'
 ```
@@ -113,11 +131,16 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 Any OpenAI client works:
 
 ```python
+import os
 from openai import OpenAI
-client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key="unused")
+client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key=os.environ["BRIDGE_API_KEY"])
 ```
 
 ## Docker
+
+Set `BRIDGE_API_KEY` and optionally `OPENCODE_GO_API_KEY` in `.env` or in
+your deployment's runtime environment. Keep the bridge on a private network
+or behind HTTPS since the client key is sent in each request.
 
 ```sh
 docker compose up -d --build
@@ -160,6 +183,8 @@ model catalog when it mints a session.
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` (`0.0.0.0` in the image) | listen address inside the container |
 | `PORT` | `8787` | listen port |
+| `BRIDGE_API_KEY` | required | Shared bearer token for clients |
+| `OPENCODE_GO_API_KEY` | unset | Key for the Go-enabled workspace |
 | `OPENCODE_PROJECT` | copied hash | `x-opencode-project` header |
 | `OPENCODE_UA` | `opencode/latest/2.0.29/cli` | user agent |
 | `OPENCODE_MINT_MODEL` | `opencode/big-pickle` | model used to mint a session |

@@ -20,6 +20,8 @@ services:
       HOST: 0.0.0.0
       PORT: "8787"
       DEBUG: "${DEBUG:-0}"
+      BRIDGE_API_KEY: "${BRIDGE_API_KEY:?Set a bridge API key}"
+      OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:-}"
       # Escape hatch if the CLI ever stops minting in the container: capture
       # x-opencode-session from a real request and pin it here.
       # OPENCODE_SESSION: "ses_..."

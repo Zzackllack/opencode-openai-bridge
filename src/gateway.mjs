@@ -57,7 +57,10 @@ export async function callSystemOne(payload) {
 }
 
 export async function listModels() {
-  const res = await fetch(config.modelsUrl, { headers: { accept: 'application/json' } });
+  const res = await fetch(config.modelsUrl, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
   if (!res.ok) {
     return { status: res.status, body: await res.text() };
   }

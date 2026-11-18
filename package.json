@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "OpenAI-compatible endpoint in front of OpenCode's free inference tier",
+  "description": "OpenAI-compatible endpoint for OpenCode inference and OpenCode Go",
   "scripts": {
-    "start": "node src/server.mjs"
+    "start": "node src/server.mjs",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=22.5"

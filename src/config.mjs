@@ -9,6 +9,10 @@ import { join } from 'node:path';
 export const config = {
   host: process.env.HOST ?? '127.0.0.1',
   port: Number(process.env.PORT ?? 8787),
+  bridgeApiKey: process.env.BRIDGE_API_KEY?.trim(),
+  goApiKey: process.env.OPENCODE_GO_API_KEY?.trim(),
+  goBaseUrl: process.env.OPENCODE_GO_BASE_URL ?? 'https://opencode.ai/inference/go/openai/v1',
+  goModelsUrl: process.env.OPENCODE_GO_MODELS_URL ?? 'https://opencode.ai/inference/go/v1/models',
 
   upstream: process.env.OPENCODE_UPSTREAM ?? 'https://opencode.ai/inference/openai/v1',
   modelsUrl: process.env.OPENCODE_MODELS_URL ?? 'https://opencode.ai/inference/v1/models',
