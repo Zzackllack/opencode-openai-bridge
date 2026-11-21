@@ -2,7 +2,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { config, log } from './config.mjs';
+import { logger, log, withAccessLog, errorFields } from './logging.mjs';
+import { config } from './config.mjs';
 import { callChat, callSystemOne, listModels } from './gateway.mjs';
 import { callGoChat, GO_MODEL_PREFIX, listGoModels } from './opencode-go.mjs';
 import { aggregate, createFilter, readEvents } from './sse.mjs';
@@ -10,13 +11,13 @@ import { injectGateTool } from './tools.mjs';
 import { filterModelList, isDecisionModel } from './models.mjs';
 
 if (!config.bridgeApiKey) {
-  console.error('BRIDGE_API_KEY is required.');
+  logger.fatal('BRIDGE_API_KEY is required.');
   process.exit(1);
 }
 
 const apiKeyDigest = createHash('sha256').update(config.bridgeApiKey).digest();
 
-const server = createServer(async (req, res) => {
+const server = createServer(withAccessLog(async (req, res) => {
   try {
     if (req.method === 'GET' && req.url === '/health') {
       return sendJson(res, 200, { ok: true, upstream: config.upstream });
@@ -44,24 +45,24 @@ const server = createServer(async (req, res) => {
 
     sendJson(res, 404, { error: { message: `no route for ${req.method} ${req.url}` } });
   } catch (err) {
+    log().error(errorFields(err), 'request handler failed');
     if (res.destroyed) return;
-    log('request failed:', err);
     if (!res.headersSent) {
       sendJson(res, 500, { error: { type: 'bridge_error', message: err.message } });
     } else {
       res.end();
     }
   }
-});
+}));
 
 async function handleModels(res) {
   const [standard, go] = await Promise.all([
     listModels().catch((error) => {
-      log('model catalog unavailable:', error.message);
+      log().warn(errorFields(error), 'model catalog unavailable');
       return { status: 502, body: 'OpenCode model catalog is unavailable.' };
     }),
     config.goApiKey ? listGoModels().catch((error) => {
-      log('Go model catalog unavailable:', error.message);
+      log().warn(errorFields(error), 'Go model catalog unavailable');
       return null;
     }) : null,
   ]);
@@ -82,6 +83,7 @@ async function handleChat(req, res) {
   const wantsStream = body.stream === true;
 
   if (typeof body.model === 'string' && body.model.startsWith(GO_MODEL_PREFIX)) {
+    log().debug({ provider: 'go', stream: wantsStream }, 'handling chat');
     return await handleGoChat(req, res, body);
   }
 
@@ -95,13 +97,15 @@ async function handleChat(req, res) {
   }
 
   const { tools, injectedName } = injectGateTool(body);
-  log('chat', body.model, wantsStream ? 'stream' : 'buffered', `${tools.length} tools`);
+  log().debug({
+    provider: 'opencode', stream: wantsStream, toolCount: tools.length,
+    injectedGateTool: Boolean(injectedName),
+  }, 'handling chat');
 
   const upstream = await callChat({ ...body, tools });
 
   if (!upstream.ok) {
     const text = await upstream.text();
-    log('upstream rejected:', upstream.status, text.slice(0, 120));
     return sendJson(res, upstream.status, safeJson(text));
   }
 
@@ -114,6 +118,7 @@ async function handleChat(req, res) {
 
 async function handleGoChat(req, res, body) {
   if (!config.goApiKey) {
+    log().warn('Go provider key missing');
     return sendJson(res, 503, {
       error: { type: 'provider_unavailable', message: 'Set OPENCODE_GO_API_KEY to use Go models.' },
     });
@@ -139,9 +144,11 @@ async function pipeStream(upstream, res, injectedName) {
   });
 
   const filter = createFilter(injectedName);
+  let eventCount = 0;
 
   for await (const item of readEvents(upstream.body)) {
     if (item.done) break;
+    eventCount++;
     res.write(`data: ${JSON.stringify(filter.rewrite(item.event))}\n\n`);
   }
 
@@ -149,6 +156,7 @@ async function pipeStream(upstream, res, injectedName) {
   // instead of ending the stream with an empty assistant message.
   const extra = filter.finalize();
   if (extra) res.write(`data: ${JSON.stringify(extra.event)}\n\n`);
+  log().trace({ eventCount, fallbackMessage: Boolean(extra) }, 'finished streaming chat events');
 
   res.write('data: [DONE]\n\n');
   res.end();
@@ -161,6 +169,7 @@ async function sendBuffered(upstream, res, injectedName) {
     events.push(item);
   }
 
+  log().trace({ eventCount: events.length }, 'finished buffering chat events');
   sendJson(res, 200, aggregate(events, { injectedName }));
 }
 
@@ -174,6 +183,7 @@ async function handleSystemOne(req, res) {
   try {
     body = JSON.parse(await readBody(req));
   } catch {
+    log().warn('invalid System One request JSON');
     return sendJson(res, 400, {
       error: { type: 'invalid_request_error', message: 'body must be valid JSON' },
     });
@@ -214,8 +224,15 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
+server.on('error', (error) => {
+  logger.fatal({ ...errorFields(error), port: config.port }, 'HTTP server failed');
+  process.exit(1);
+});
+
 server.listen(config.port, config.host, () => {
-  console.log(`bridge listening on http://${config.host}:${server.address().port}`);
-  console.log(`upstream ${config.upstream}`);
-  if (config.staticSession) console.log('using static session from OPENCODE_SESSION');
+  logger.info({
+    event: 'listening', host: config.host, port: server.address().port,
+    logLevel: logger.level, staticSession: Boolean(config.staticSession),
+    goEnabled: Boolean(config.goApiKey),
+  }, 'bridge listening');
 });

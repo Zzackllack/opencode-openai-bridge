@@ -26,7 +26,8 @@ ENV PATH="/home/node/.opencode/bin:${PATH}" \
     PORT=8787 \
     NODE_ENV=production
 
-COPY --chown=node:node package.json ./
+COPY --chown=node:node package.json pnpm-lock.yaml ./
+RUN corepack pnpm@12.16.1 install --prod --frozen-lockfile
 COPY --chown=node:node src ./src
 
 EXPOSE 8787

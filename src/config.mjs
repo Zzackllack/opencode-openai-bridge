@@ -44,10 +44,4 @@ export const config = {
   staticSession: process.env.OPENCODE_SESSION ?? null,
 
   dbPath: process.env.OPENCODE_DB ?? join(homedir(), '.local/share/opencode/opencode.db'),
-
-  debug: process.env.DEBUG === '1',
 };
-
-export function log(...args) {
-  if (config.debug) console.error(new Date().toISOString(), ...args);
-}

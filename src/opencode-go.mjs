@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { fetchUpstream } from './logging.mjs';
 import { config } from './config.mjs';
 
 export const GO_MODEL_PREFIX = 'go-';
 
-async function goRequest(url, { headers, ...options } = {}) {
-  return fetch(url, {
+async function goRequest(operation, url, { headers, ...options } = {}) {
+  return fetchUpstream(operation, url, {
     ...options,
     redirect: 'error',
     headers: {
@@ -16,7 +17,7 @@ async function goRequest(url, { headers, ...options } = {}) {
 }
 
 export async function listGoModels() {
-  const response = await goRequest(config.goModelsUrl, {
+  const response = await goRequest('go.models', config.goModelsUrl, {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(10_000),
   });
@@ -28,7 +29,7 @@ export async function listGoModels() {
 
 export function callGoChat(payload, sessionId, signal) {
   const baseUrl = config.goBaseUrl.replace(/\/+$/, '');
-  return goRequest(`${baseUrl}/chat/completions`, {
+  return goRequest('go.chat', `${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',

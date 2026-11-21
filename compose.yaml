@@ -19,6 +19,7 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "8787"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
       DEBUG: "${DEBUG:-0}"
       BRIDGE_API_KEY: "${BRIDGE_API_KEY:?Set a bridge API key}"
       OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:-}"

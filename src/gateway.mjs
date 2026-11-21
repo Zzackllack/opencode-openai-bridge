@@ -1,4 +1,5 @@
-import { config, log } from './config.mjs';
+import { fetchUpstream, log } from './logging.mjs';
+import { config } from './config.mjs';
 import { getSession } from './sessions.mjs';
 
 /**
@@ -24,7 +25,7 @@ export async function callChat(payload, { retry = true } = {}) {
   const session = await getSession();
   const body = JSON.stringify({ ...payload, stream: true, stream_options: { include_usage: true } });
 
-  const res = await fetch(`${config.upstream}/chat/completions`, {
+  const res = await fetchUpstream('chat', `${config.upstream}/chat/completions`, {
     method: 'POST',
     headers: headersFor(session),
     body,
@@ -33,7 +34,7 @@ export async function callChat(payload, { retry = true } = {}) {
   if (res.status === 403 && retry) {
     const text = await res.clone().text();
     if (text.includes('FreeTierError')) {
-      log('gate rejected the session, minting a new one');
+      log().warn('refreshing session for upstream retry');
       await getSession({ force: true });
       return callChat(payload, { retry: false });
     }
@@ -48,7 +49,7 @@ export async function callChat(payload, { retry = true } = {}) {
  * and no client-shape gate — send the System One body and pass the answer back.
  */
 export async function callSystemOne(payload) {
-  return fetch(config.systemoneUpstream, {
+  return fetchUpstream('systemone', config.systemoneUpstream, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify(payload),
@@ -57,7 +58,7 @@ export async function callSystemOne(payload) {
 }
 
 export async function listModels() {
-  const res = await fetch(config.modelsUrl, {
+  const res = await fetchUpstream('models', config.modelsUrl, {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(10_000),
   });

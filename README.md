@@ -5,6 +5,15 @@ OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`), including **real t
 forwards the free decision model (`jev-1.13-free`) on `/v1/systemone`, which is a
 different protocol and deliberately not part of the chat catalog.
 
+## Runtime logs
+
+The bridge writes newline-delimited JSON to stdout. After redeploying in Coolify,
+copy the `x-request-id` response header from a failing call and search the
+container logs for that value. The `access` event records the route, HTTP status,
+elapsed milliseconds, and whether the response finished. Upstream timings measure
+time to response headers. Trace also shows session mint lock acquisition, waits,
+and release. Set `LOG_LEVEL=info` for quieter access and operational logs.
+
 ## API keys and OpenCode Go
 
 - Set `BRIDGE_API_KEY` to a random secret, for example one generated with
@@ -118,6 +127,7 @@ A chat request naming one returns a 400 that points at `/v1/systemone`.
 ## Run
 
 ```sh
+pnpm install --frozen-lockfile
 node --env-file=.env src/server.mjs  # needs Node >= 22.5 for node:sqlite
 ```
 
@@ -193,7 +203,8 @@ model catalog when it mints a session.
 | `OPENCODE_DB` | `~/.local/share/opencode/opencode.db` | where the CLI stores sessions |
 | `OPENCODE_SYSTEMONE_UPSTREAM` | OpenCode System One URL | decision-model endpoint |
 | `OPENCODE_MODELS_EXCLUDE` | `jev-*` | glob list hidden from `/v1/models` |
-| `DEBUG` | – | set to `1` for request logs |
+| `LOG_LEVEL` | `trace` | Minimum severity: trace, debug, info, warn, error, fatal, or silent |
+| `DEBUG` | – | Legacy setting: `1` selects debug when LOG_LEVEL is unset |
 
 `OPENCODE_SESSION` is the escape hatch for containers without the CLI: capture
 `x-opencode-session` from a real request once and pin it.

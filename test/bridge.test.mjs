@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -11,14 +12,16 @@ const serverPath = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
 
 test('the bridge refuses to start without a client API key', async () => {
   const child = spawn(process.execPath, [serverPath], {
-    env: { ...process.env, BRIDGE_API_KEY: '' },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, BRIDGE_API_KEY: '', LOG_LEVEL: 'trace' },
+    stdio: ['ignore', 'pipe', 'inherit'],
   });
   let error = '';
-  child.stderr.on('data', (chunk) => { error += chunk; });
+  child.stdout.on('data', (chunk) => { error += chunk; });
   const [code] = await once(child, 'close');
   assert.equal(code, 1);
-  assert.match(error, /BRIDGE_API_KEY is required/);
+  const record = JSON.parse(error);
+  assert.equal(record.level, 'fatal');
+  assert.match(record.msg, /BRIDGE_API_KEY is required/);
 });
 
 async function startBridge(t, { goEnabled = true } = {}) {
@@ -65,21 +68,24 @@ async function startBridge(t, { goEnabled = true } = {}) {
       OPENCODE_MODELS_EXCLUDE: 'jev-*',
       HOST: '127.0.0.1',
       PORT: '0',
+      LOG_LEVEL: 'trace',
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(() => child.kill());
+  const logs = [];
+  const records = new EventEmitter();
   const address = await new Promise((resolve, reject) => {
-    let output = '';
     child.once('error', reject);
     child.once('exit', (code) => reject(new Error(`Bridge exited with code ${code}`)));
-    child.stdout.on('data', (chunk) => {
-      output += chunk;
-      const match = /bridge listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output);
-      if (match) resolve(match[1]);
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      const record = JSON.parse(line);
+      logs.push(record);
+      if (record.event === 'access') records.emit(record.requestId);
+      if (record.event === 'listening') resolve(`http://${record.host}:${record.port}`);
     });
   });
-  return { address, requests };
+  return { address, requests, logs, records };
 }
 
 const auth = { authorization: `Bearer ${bridgeKey}` };
@@ -145,4 +151,27 @@ test('Go model IDs fail explicitly when the subscription key is missing', { time
   assert.equal(response.status, 503);
   assert.match(await response.text(), /OPENCODE_GO_API_KEY/);
   assert.equal(requests.length, 0);
+});
+
+test('upstream failures and access logs share a request ID and omit payloads', { timeout: 10_000 }, async (t) => {
+  const { address, logs, records } = await startBridge(t);
+  const response = await fetch(address + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { ...auth, 'x-opencode-session': 'private-session' },
+    body: JSON.stringify({ model: 'go-rate-limited', messages: [{ content: 'private-prompt' }] }),
+  });
+  await response.text();
+  const requestId = response.headers.get('x-request-id');
+  assert.ok(requestId);
+  const access = () => logs.find((row) => row.requestId === requestId && row.event === 'access');
+  if (!access()) await once(records, requestId);
+  assert.equal(access().level, 'warn');
+  assert.equal(access().status, 429);
+  assert.equal(access().completed, true);
+  assert.ok(access().durationMs >= 0);
+  assert.ok(logs.some((row) => row.requestId === requestId && row.operation === 'go.chat'
+    && row.status === 429));
+  for (const secret of [bridgeKey, goKey, 'private-session', 'private-prompt', 'Go allowance exceeded']) {
+    assert.ok(!JSON.stringify(logs).includes(secret));
+  }
 });
