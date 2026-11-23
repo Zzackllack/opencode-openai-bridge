@@ -9,7 +9,7 @@ import { callGoChat, callGoResponses, GO_MODEL_PREFIX, listGoModels } from './op
 import { aggregate, createFilter, readEvents } from './sse.mjs';
 import { createResponsesFilter, isTerminalResponsesEvent } from './responses.mjs';
 import { injectGateTool, injectResponsesGateTool } from './tools.mjs';
-import { filterModelList, isDecisionModel } from './models.mjs';
+import { filterModelList, isDecisionModel, isListedModel, isPermittedModel } from './models.mjs';
 
 if (!config.bridgeApiKey) {
   logger.fatal('BRIDGE_API_KEY is required.');
@@ -79,13 +79,33 @@ async function handleModels(res) {
   const catalog = standard.status === 200
     ? filterModelList(standard.body)
     : { object: 'list', data: [] };
-  if (go) catalog.data = [...(catalog.data ?? []), ...go];
+  if (go) catalog.data = [...(catalog.data ?? []), ...go.filter((model) => isListedModel(model.id))];
   return sendJson(res, 200, catalog);
+}
+
+/**
+ * The catalog filter only stops clients that build their picker from
+ * /v1/models. Check every request too, so an allow/blocklist also holds for
+ * model ids hardcoded in a client config.
+ */
+function denyModel(res, model) {
+  if (isPermittedModel(model)) return false;
+  log().debug({ model }, 'model denied by policy');
+  sendJson(res, 403, {
+    error: {
+      type: 'model_not_allowed',
+      param: 'model',
+      message: `Model ${typeof model === 'string' ? model : '(missing)'} is not available through this bridge.`,
+    },
+  });
+  return true;
 }
 
 async function handleChat(req, res) {
   const body = JSON.parse(await readBody(req));
   const wantsStream = body.stream === true;
+
+  if (denyModel(res, body.model)) return;
 
   if (typeof body.model === 'string' && body.model.startsWith(GO_MODEL_PREFIX)) {
     log().debug({ provider: 'go', stream: wantsStream }, 'handling chat');
@@ -125,6 +145,8 @@ async function handleChat(req, res) {
 async function handleResponses(req, res) {
   const body = JSON.parse(await readBody(req));
   const wantsStream = body.stream === true;
+
+  if (denyModel(res, body.model)) return;
 
   if (typeof body.model === 'string' && body.model.startsWith(GO_MODEL_PREFIX)) {
     log().debug({ provider: 'go', stream: wantsStream }, 'handling responses');
@@ -370,5 +392,6 @@ server.listen(config.port, config.host, () => {
     event: 'listening', host: config.host, port: server.address().port,
     logLevel: logger.level, staticSession: Boolean(config.staticSession),
     goEnabled: Boolean(config.goApiKey),
+    modelsAllow: config.modelsAllow, modelsBlock: config.modelsBlock,
   }, 'bridge listening');
 });

@@ -205,7 +205,7 @@ function parseEvents(raw) {
     });
 }
 
-async function startBridge(t, { goEnabled = true } = {}) {
+async function startBridge(t, { goEnabled = true, env = {} } = {}) {
   const requests = [];
   const mock = createServer(async (req, res) => {
     let content = '';
@@ -214,11 +214,14 @@ async function startBridge(t, { goEnabled = true } = {}) {
     requests.push({ path: req.url, headers: req.headers, body });
     if (req.url === '/go/models') {
       res.setHeader('content-type', 'application/json');
-      return res.end(JSON.stringify({ data: [{ id: 'kimi-k3' }] }));
+      return res.end(JSON.stringify({ data: [{ id: 'kimi-k3' }, { id: 'claude-sonnet-4' }] }));
     }
     if (req.url === '/models') {
       res.setHeader('content-type', 'application/json');
-      return res.end(JSON.stringify({ object: 'list', data: [{ id: 'big-pickle' }, { id: 'jev-free' }] }));
+      return res.end(JSON.stringify({
+        object: 'list',
+        data: [{ id: 'big-pickle' }, { id: 'jev-free' }, { id: 'claude-opus-4' }],
+      }));
     }
     if (body.model === 'rate-limited') {
       res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' });
@@ -256,10 +259,13 @@ async function startBridge(t, { goEnabled = true } = {}) {
       OPENCODE_GO_MODELS_URL: `${upstream}/go/models`,
       OPENCODE_MODELS_URL: `${upstream}/models`,
       OPENCODE_MODELS_EXCLUDE: 'jev-*',
+      OPENCODE_MODELS_ALLOW: '',
+      OPENCODE_MODELS_BLOCK: '',
       OPENCODE_SESSION: 'ses_test_static',
       HOST: '127.0.0.1',
       PORT: '0',
       LOG_LEVEL: 'trace',
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -307,7 +313,8 @@ test('authentication, Go discovery, and chat pass-through', { timeout: 10_000 },
   assert.equal(requests.length, 0);
 
   const models = await fetch(address + '/v1/models', { headers: auth });
-  assert.deepEqual((await models.json()).data.map((model) => model.id), ['big-pickle', 'go-kimi-k3']);
+  assert.deepEqual((await models.json()).data.map((model) => model.id),
+    ['big-pickle', 'claude-opus-4', 'go-kimi-k3', 'go-claude-sonnet-4']);
   assert.equal(requests.find((req) => req.path === '/go/models').headers.authorization, `Bearer ${goKey}`);
   assert.equal(requests.find((req) => req.path === '/models').headers.authorization, undefined);
 
@@ -498,4 +505,62 @@ test('Responses API rejects decision and background requests locally', { timeout
   assert.match(await background.text(), /background/);
 
   assert.equal(requests.length, 0);
+});
+
+function chat(address, body) {
+  return fetch(address + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }], ...body }),
+  });
+}
+
+test('model blocklist hides and rejects matching models', { timeout: 10_000 }, async (t) => {
+  const { address, requests } = await startBridge(t, {
+    env: { OPENCODE_MODELS_BLOCK: '*claude*' },
+  });
+
+  const models = await fetch(address + '/v1/models', { headers: auth });
+  assert.deepEqual((await models.json()).data.map((model) => model.id),
+    ['big-pickle', 'go-kimi-k3']);
+
+  const blocked = await chat(address, { model: 'claude-opus-4' });
+  assert.equal(blocked.status, 403);
+  const payload = await blocked.json();
+  assert.equal(payload.error.type, 'model_not_allowed');
+  assert.equal(payload.error.param, 'model');
+  assert.match(payload.error.message, /claude-opus-4/);
+
+  const blockedGo = await responses(address, { model: 'go-claude-sonnet-4', input: 'hi' });
+  assert.equal(blockedGo.status, 403);
+  assert.match(await blockedGo.text(), /go-claude-sonnet-4/);
+
+  // The policy is local: nothing matching it reaches the upstream at all.
+  assert.ok(!requests.some((request) => request.body?.model));
+  const allowed = await chat(address, { model: 'big-pickle' });
+  assert.equal(allowed.status, 200);
+  await allowed.text();
+});
+
+test('model allowlist restricts the catalog and non-listed requests', { timeout: 10_000 }, async (t) => {
+  const { address } = await startBridge(t, {
+    env: { OPENCODE_MODELS_ALLOW: 'big-pickle,go-kimi-*' },
+  });
+
+  const models = await fetch(address + '/v1/models', { headers: auth });
+  assert.deepEqual((await models.json()).data.map((model) => model.id),
+    ['big-pickle', 'go-kimi-k3']);
+
+  const allowed = await chat(address, { model: 'big-pickle' });
+  assert.equal(allowed.status, 200);
+  await allowed.text();
+
+  const notListed = await chat(address, { model: 'claude-opus-4' });
+  assert.equal(notListed.status, 403);
+  assert.match(await notListed.text(), /not available through this bridge/);
+
+  // A missing model cannot match an allowlist, so it fails before upstream.
+  const missing = await chat(address, {});
+  assert.equal(missing.status, 403);
+  await missing.text();
 });
