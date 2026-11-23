@@ -24,6 +24,187 @@ test('the bridge refuses to start without a client API key', async () => {
   assert.match(record.msg, /BRIDGE_API_KEY is required/);
 });
 
+function responsesEventsBody({ model, tools, input }) {
+  let sequence = 0;
+  const next = () => sequence++;
+  const events = [];
+  const output = [];
+  const base = {
+    id: 'resp_mock',
+    object: 'response',
+    created_at: 1_700_000_000,
+    status: 'in_progress',
+    model,
+    tools,
+    output: [],
+    parallel_tool_calls: true,
+    tool_choice: 'auto',
+    error: null,
+    incomplete_details: null,
+    instructions: null,
+    max_output_tokens: null,
+    previous_response_id: null,
+    reasoning: null,
+    store: false,
+    temperature: 1,
+    text: { format: { type: 'text' } },
+    top_p: 1,
+    truncation: 'disabled',
+    usage: null,
+    metadata: {},
+  };
+
+  events.push({ type: 'response.created', response: { ...base, output: [] }, sequence_number: next() });
+  events.push({ type: 'response.in_progress', response: { ...base, output: [] }, sequence_number: next() });
+
+  function addText(text) {
+    const outputIndex = output.length;
+    const itemId = `msg_${outputIndex}`;
+    const part = { type: 'output_text', text, annotations: [] };
+    const done = {
+      id: itemId, type: 'message', status: 'completed', role: 'assistant', content: [part],
+    };
+    events.push({
+      type: 'response.output_item.added',
+      output_index: outputIndex,
+      item: { id: itemId, type: 'message', status: 'in_progress', role: 'assistant', content: [] },
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.content_part.added',
+      item_id: itemId,
+      output_index: outputIndex,
+      content_index: 0,
+      part: { type: 'output_text', text: '', annotations: [] },
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.output_text.delta',
+      item_id: itemId,
+      output_index: outputIndex,
+      content_index: 0,
+      delta: text,
+      logprobs: [],
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.output_text.done',
+      item_id: itemId,
+      output_index: outputIndex,
+      content_index: 0,
+      text,
+      logprobs: [],
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.content_part.done',
+      item_id: itemId,
+      output_index: outputIndex,
+      content_index: 0,
+      part,
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.output_item.done',
+      output_index: outputIndex,
+      item: done,
+      sequence_number: next(),
+    });
+    output.push(done);
+  }
+
+  function addCall(name, args) {
+    const outputIndex = output.length;
+    const itemId = `fc_${outputIndex}`;
+    const callId = `call_${name}_${outputIndex}`;
+    const done = {
+      id: itemId, type: 'function_call', status: 'completed', arguments: args, call_id: callId, name,
+    };
+    events.push({
+      type: 'response.output_item.added',
+      output_index: outputIndex,
+      item: {
+        id: itemId, type: 'function_call', status: 'in_progress',
+        arguments: '', call_id: callId, name,
+      },
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.function_call_arguments.delta',
+      item_id: itemId,
+      output_index: outputIndex,
+      delta: args.slice(0, 3),
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.function_call_arguments.delta',
+      item_id: itemId,
+      output_index: outputIndex,
+      delta: args.slice(3),
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.function_call_arguments.done',
+      item_id: itemId,
+      output_index: outputIndex,
+      arguments: args,
+      sequence_number: next(),
+    });
+    events.push({
+      type: 'response.output_item.done',
+      output_index: outputIndex,
+      item: done,
+      sequence_number: next(),
+    });
+    output.push(done);
+  }
+
+  const plan = input.includes('only-decoy')
+    ? [{ kind: 'call', name: 'read', args: '{"path":"README.md"}' }]
+    : input.includes('decoy-then-text')
+      ? [
+        { kind: 'call', name: 'read', args: '{"path":"README.md"}' },
+        { kind: 'text', text: 'real answer' },
+      ]
+      : input.includes('real-tool')
+        ? [{ kind: 'call', name: 'review', args: '{"diff":"x"}' }]
+        : [{ kind: 'text', text: 'hello' }];
+
+  for (const part of plan) {
+    if (part.kind === 'text') addText(part.text);
+    else addCall(part.name, part.args);
+  }
+
+  const completed = {
+    ...base,
+    status: 'completed',
+    output,
+    usage: { input_tokens: 5, output_tokens: 7, total_tokens: 12 },
+  };
+  events.push({ type: 'response.completed', response: completed, sequence_number: next() });
+  return events;
+}
+
+function writeResponsesStream(res, body) {
+  const events = responsesEventsBody(body);
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+}
+
+function parseEvents(raw) {
+  return raw
+    .split('\n\n')
+    .filter(Boolean)
+    .map((block) => {
+      const data = block
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart())
+        .join('\n');
+      return JSON.parse(data);
+    });
+}
+
 async function startBridge(t, { goEnabled = true } = {}) {
   const requests = [];
   const mock = createServer(async (req, res) => {
@@ -42,6 +223,14 @@ async function startBridge(t, { goEnabled = true } = {}) {
     if (body.model === 'rate-limited') {
       res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' });
       return res.end('{"error":{"message":"Go allowance exceeded"}}');
+    }
+    if (req.url === '/responses' || req.url === '/go/responses') {
+      if (req.url === '/go/responses' && !body.stream) {
+        res.setHeader('content-type', 'application/json');
+        const events = responsesEventsBody(body);
+        return res.end(JSON.stringify(events.at(-1).response));
+      }
+      return writeResponsesStream(res, body);
     }
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -62,10 +251,12 @@ async function startBridge(t, { goEnabled = true } = {}) {
       ...process.env,
       BRIDGE_API_KEY: bridgeKey,
       OPENCODE_GO_API_KEY: goEnabled ? goKey : '',
+      OPENCODE_UPSTREAM: upstream,
       OPENCODE_GO_BASE_URL: `${upstream}/go`,
       OPENCODE_GO_MODELS_URL: `${upstream}/go/models`,
       OPENCODE_MODELS_URL: `${upstream}/models`,
       OPENCODE_MODELS_EXCLUDE: 'jev-*',
+      OPENCODE_SESSION: 'ses_test_static',
       HOST: '127.0.0.1',
       PORT: '0',
       LOG_LEVEL: 'trace',
@@ -90,12 +281,21 @@ async function startBridge(t, { goEnabled = true } = {}) {
 
 const auth = { authorization: `Bearer ${bridgeKey}` };
 
+function responses(address, body, headers = {}) {
+  return fetch(address + '/v1/responses', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
 test('authentication, Go discovery, and chat pass-through', { timeout: 10_000 }, async (t) => {
   const { address, requests } = await startBridge(t);
   assert.equal((await fetch(address + '/health')).status, 200);
   for (const [path, method] of [
     ['/v1/models', 'GET'],
     ['/v1/chat/completions', 'POST'],
+    ['/v1/responses', 'POST'],
     ['/v1/systemone', 'POST'],
   ]) {
     const response = await fetch(address + path, { method });
@@ -174,4 +374,128 @@ test('upstream failures and access logs share a request ID and omit payloads', {
   for (const secret of [bridgeKey, goKey, 'private-session', 'private-prompt', 'Go allowance exceeded']) {
     assert.ok(!JSON.stringify(logs).includes(secret));
   }
+});
+
+test('Responses API streams events and aggregates non-streaming calls', { timeout: 10_000 }, async (t) => {
+  const { address, requests } = await startBridge(t);
+
+  const stream = await responses(address, { model: 'big-pickle', input: 'hello', stream: true });
+  assert.equal(stream.status, 200);
+  assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
+  const raw = await stream.text();
+  assert.match(raw, /^event: response\.created$/m);
+  const events = parseEvents(raw);
+  assert.equal(events.at(-1).type, 'response.completed');
+  assert.equal(events.at(-1).response.output[0].content[0].text, 'hello');
+  assert.ok(events.some((event) => event.type === 'response.output_text.delta' && event.delta === 'hello'));
+
+  const sent = requests.at(-1);
+  assert.equal(sent.path, '/responses');
+  assert.equal(sent.body.stream, true);
+  assert.equal(sent.headers['x-opencode-session'], 'ses_test_static');
+  assert.ok(sent.body.tools.some((tool) => tool.type === 'function' && tool.name === 'read'));
+  assert.ok(!raw.includes('"name":"read"'));
+
+  const buffered = await responses(address, { model: 'big-pickle', input: 'hello' });
+  assert.equal(buffered.status, 200);
+  const response = await buffered.json();
+  assert.equal(response.object, 'response');
+  assert.equal(response.output[0].content[0].text, 'hello');
+  assert.deepEqual(response.tools, []);
+  assert.equal(requests.at(-1).body.stream, true);
+
+  const limited = await responses(address, { model: 'rate-limited', input: 'hello' });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), '5');
+  assert.match(await limited.text(), /Go allowance exceeded/);
+});
+
+test('Responses API filters the decoy tool but keeps real tool calls', { timeout: 10_000 }, async (t) => {
+  const { address } = await startBridge(t);
+  const tools = [{
+    type: 'function',
+    name: 'review',
+    description: 'Review a diff',
+    parameters: { type: 'object', properties: {} },
+  }];
+
+  const completion = await responses(address, {
+    model: 'big-pickle', input: 'use real-tool', tools,
+  });
+  const response = await completion.json();
+  assert.equal(response.output.length, 1);
+  assert.equal(response.output[0].type, 'function_call');
+  assert.equal(response.output[0].name, 'review');
+  assert.equal(response.output[0].call_id, 'call_review_0');
+  assert.equal(response.output[0].arguments, '{"diff":"x"}');
+  assert.deepEqual(response.tools.map((tool) => tool.name), ['review']);
+
+  const suppressed = await responses(address, { model: 'big-pickle', input: 'only-decoy' });
+  const suppressedResponse = await suppressed.json();
+  assert.equal(suppressedResponse.output.length, 1);
+  assert.equal(suppressedResponse.output[0].type, 'message');
+  assert.match(suppressedResponse.output[0].content[0].text, /suppressed/);
+
+  const suppressedStream = await responses(address, {
+    model: 'big-pickle', input: 'only-decoy', stream: true,
+  });
+  const suppressedEvents = parseEvents(await suppressedStream.text());
+  assert.ok(suppressedEvents.some(
+    (event) => event.type === 'response.output_text.delta' && event.delta.includes('suppressed'),
+  ));
+
+  const shifted = await responses(address, {
+    model: 'big-pickle', input: 'decoy-then-text', stream: true,
+  });
+  const shiftedEvents = parseEvents(await shifted.text());
+  const added = shiftedEvents.filter((event) => event.type === 'response.output_item.added');
+  assert.equal(added.length, 1);
+  assert.equal(added[0].output_index, 0);
+  assert.equal(added[0].item.type, 'message');
+  const completed = shiftedEvents.at(-1);
+  assert.equal(completed.type, 'response.completed');
+  assert.equal(completed.response.output.length, 1);
+  assert.equal(completed.response.output[0].content[0].text, 'real answer');
+  assert.ok(!JSON.stringify(shiftedEvents).includes('"name":"read"'));
+});
+
+test('Go Responses API passes through with native session headers', { timeout: 10_000 }, async (t) => {
+  const { address, requests } = await startBridge(t);
+  const tools = [{ type: 'function', name: 'review', parameters: { type: 'object', properties: {} } }];
+
+  const stream = await responses(address, {
+    model: 'go-kimi-k3', input: 'hello', stream: true, tools,
+  }, { session_id: 'codex-thread-1' });
+  assert.equal(stream.status, 200);
+  assert.match(await stream.text(), /event: response\.completed/);
+
+  const sent = requests.at(-1);
+  assert.equal(sent.path, '/go/responses');
+  assert.equal(sent.body.model, 'kimi-k3');
+  assert.equal(sent.body.stream, true);
+  assert.deepEqual(sent.body.tools, tools);
+  assert.equal(sent.headers.authorization, `Bearer ${goKey}`);
+  assert.equal(sent.headers['x-opencode-session'], 'codex-thread-1');
+
+  const buffered = await responses(address, { model: 'go-kimi-k3', input: 'hello' });
+  assert.equal(buffered.status, 200);
+  assert.equal((await buffered.json()).object, 'response');
+  assert.equal(requests.at(-1).body.stream, undefined);
+  assert.equal(requests.at(-1).path, '/go/responses');
+});
+
+test('Responses API rejects decision and background requests locally', { timeout: 10_000 }, async (t) => {
+  const { address, requests } = await startBridge(t);
+
+  const decision = await responses(address, { model: 'jev-1.13-free', input: 'hello' });
+  assert.equal(decision.status, 400);
+  assert.match(await decision.text(), /systemone/);
+
+  const background = await responses(address, {
+    model: 'big-pickle', input: 'hello', background: true,
+  });
+  assert.equal(background.status, 400);
+  assert.match(await background.text(), /background/);
+
+  assert.equal(requests.length, 0);
 });

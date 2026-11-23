@@ -27,15 +27,37 @@ export async function listGoModels() {
   return data.map((model) => ({ ...model, id: GO_MODEL_PREFIX + model.id }));
 }
 
-export function callGoChat(payload, sessionId, signal) {
+/**
+ * Go requires a stable conversation id. Clients such as Codex send their own
+ * native session header, so accept those before falling back to a random id.
+ */
+function sessionIdFrom(headers) {
+  const candidates = [
+    headers?.['x-opencode-session'],
+    headers?.session_id,
+    headers?.conversation_id,
+    headers?.['x-session-id'],
+  ];
+  return candidates.find((value) => /^[\w.-]{1,128}$/.test(value ?? '')) ?? randomUUID();
+}
+
+function callGo(operation, path, payload, incomingHeaders, signal) {
   const baseUrl = config.goBaseUrl.replace(/\/+$/, '');
-  return goRequest('go.chat', `${baseUrl}/chat/completions`, {
+  return goRequest(operation, `${baseUrl}${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-opencode-session': /^[\w.-]{1,128}$/.test(sessionId ?? '') ? sessionId : randomUUID(),
+      'x-opencode-session': sessionIdFrom(incomingHeaders),
     },
     body: JSON.stringify({ ...payload, model: payload.model.slice(GO_MODEL_PREFIX.length) }),
     signal,
   });
+}
+
+export function callGoChat(payload, incomingHeaders, signal) {
+  return callGo('go.chat', '/chat/completions', payload, incomingHeaders, signal);
+}
+
+export function callGoResponses(payload, incomingHeaders, signal) {
+  return callGo('go.responses', '/responses', payload, incomingHeaders, signal);
 }

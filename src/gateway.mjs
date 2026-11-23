@@ -21,14 +21,13 @@ function headersFor(session) {
   };
 }
 
-export async function callChat(payload, { retry = true } = {}) {
+async function callSessionGated(operation, path, payload, { retry = true } = {}) {
   const session = await getSession();
-  const body = JSON.stringify({ ...payload, stream: true, stream_options: { include_usage: true } });
 
-  const res = await fetchUpstream('chat', `${config.upstream}/chat/completions`, {
+  const res = await fetchUpstream(operation, `${config.upstream}${path}`, {
     method: 'POST',
     headers: headersFor(session),
-    body,
+    body: JSON.stringify(payload),
   });
 
   if (res.status === 403 && retry) {
@@ -36,11 +35,24 @@ export async function callChat(payload, { retry = true } = {}) {
     if (text.includes('FreeTierError')) {
       log().warn('refreshing session for upstream retry');
       await getSession({ force: true });
-      return callChat(payload, { retry: false });
+      return callSessionGated(operation, path, payload, { retry: false });
     }
   }
 
   return res;
+}
+
+export function callChat(payload, options) {
+  return callSessionGated('chat', '/chat/completions', {
+    ...payload,
+    stream: true,
+    stream_options: { include_usage: true },
+  }, options);
+}
+
+export function callResponses(payload, options) {
+  // No stream_options: the Responses API reports usage on response.completed.
+  return callSessionGated('responses', '/responses', { ...payload, stream: true }, options);
 }
 
 /**
