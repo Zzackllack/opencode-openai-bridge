@@ -166,6 +166,33 @@ Responses requests, and listing them there only makes importers register a model
 that fails every call. A chat or Responses request naming one returns a 400 that
 points at `/v1/systemone`.
 
+## Model allow/blocklists
+
+`/v1/models` is the picker most clients show, but hiding a model there is not
+access control: a client with a model id hardcoded in its config still calls it.
+Two glob lists (`*` matches any run of characters) enforce both discovery and
+requests:
+
+```sh
+# only these models are listed and callable
+OPENCODE_MODELS_ALLOW='big-pickle,go-kimi-*'
+
+# everything except Claude, unless the allowlist already excludes it
+OPENCODE_MODELS_BLOCK='*claude*'
+```
+
+- An empty allowlist means "everything". A non-empty allowlist restricts the
+  catalog and rejects every other id with `403 model_not_allowed`.
+- The blocklist vetoes after the allowlist, so it wins when both match.
+- Patterns match the id the client sends; Go models keep their prefix, so
+  `go-claude-sonnet-4` matches `*claude*`.
+- A denied request returns
+  `{"error":{"type":"model_not_allowed","param":"model"}}` without contacting
+  the upstream. `/v1/systemone` is not affected.
+- `OPENCODE_MODELS_EXCLUDE` stays catalog-only. It is meant for models that
+  cannot serve chat at all (decision models); use `OPENCODE_MODELS_BLOCK` for a
+  cost policy that must hold at runtime.
+
 ## Run
 
 ```sh
@@ -244,7 +271,9 @@ model catalog when it mints a session.
 | `OPENCODE_SESSION_TTL_MS` | `1800000` | re-mint after this age |
 | `OPENCODE_DB` | `~/.local/share/opencode/opencode.db` | where the CLI stores sessions |
 | `OPENCODE_SYSTEMONE_UPSTREAM` | OpenCode System One URL | decision-model endpoint |
-| `OPENCODE_MODELS_EXCLUDE` | `jev-*` | glob list hidden from `/v1/models` |
+| `OPENCODE_MODELS_EXCLUDE` | `jev-*` | glob list hidden from `/v1/models` (catalog only) |
+| `OPENCODE_MODELS_ALLOW` | – (all) | glob list of models listed and callable |
+| `OPENCODE_MODELS_BLOCK` | – | glob list of models hidden and rejected |
 | `LOG_LEVEL` | `trace` | Minimum severity: trace, debug, info, warn, error, fatal, or silent |
 | `DEBUG` | – | Legacy setting: `1` selects debug when LOG_LEVEL is unset |
 

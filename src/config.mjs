@@ -1,6 +1,14 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+/** Comma-separated glob list; empty entries are ignored. */
+function globList(value) {
+  return (value ?? '')
+    .split(',')
+    .map((pattern) => pattern.trim())
+    .filter(Boolean);
+}
+
 /**
  * Everything the bridge needs is either a constant copied from a real OpenCode
  * request or an env override. The project hash identifies a workspace to the
@@ -23,10 +31,14 @@ export const config = {
   // Models that exist upstream but cannot answer chat completions. Hidden from
   // /v1/models so an OpenAI client (or a gateway importing this list) does not
   // register something that fails on every request.
-  modelsExclude: (process.env.OPENCODE_MODELS_EXCLUDE ?? 'jev-*')
-    .split(',')
-    .map((pattern) => pattern.trim())
-    .filter(Boolean),
+  modelsExclude: globList(process.env.OPENCODE_MODELS_EXCLUDE ?? 'jev-*'),
+
+  // Policy lists. Unlike `modelsExclude`, these also reject requests: hiding a
+  // model from /v1/models only stops clients that build their picker from the
+  // catalog, not ones with a model id hardcoded in a config file.
+  // An empty allowlist means "everything"; the blocklist always wins.
+  modelsAllow: globList(process.env.OPENCODE_MODELS_ALLOW),
+  modelsBlock: globList(process.env.OPENCODE_MODELS_BLOCK),
 
   project: process.env.OPENCODE_PROJECT ?? '431d3db3572a199697edebe732be838d8d15aed5',
   userAgent: process.env.OPENCODE_UA ?? 'opencode/latest/2.0.29/cli',
