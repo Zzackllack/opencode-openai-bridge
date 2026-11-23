@@ -4,10 +4,11 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { logger, log, withAccessLog, errorFields } from './logging.mjs';
 import { config } from './config.mjs';
-import { callChat, callSystemOne, listModels } from './gateway.mjs';
-import { callGoChat, GO_MODEL_PREFIX, listGoModels } from './opencode-go.mjs';
+import { callChat, callResponses, callSystemOne, listModels } from './gateway.mjs';
+import { callGoChat, callGoResponses, GO_MODEL_PREFIX, listGoModels } from './opencode-go.mjs';
 import { aggregate, createFilter, readEvents } from './sse.mjs';
-import { injectGateTool } from './tools.mjs';
+import { createResponsesFilter, isTerminalResponsesEvent } from './responses.mjs';
+import { injectGateTool, injectResponsesGateTool } from './tools.mjs';
 import { filterModelList, isDecisionModel } from './models.mjs';
 
 if (!config.bridgeApiKey) {
@@ -41,6 +42,10 @@ const server = createServer(withAccessLog(async (req, res) => {
 
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
       return await handleChat(req, res);
+    }
+
+    if (req.method === 'POST' && req.url === '/v1/responses') {
+      return await handleResponses(req, res);
     }
 
     sendJson(res, 404, { error: { message: `no route for ${req.method} ${req.url}` } });
@@ -106,6 +111,7 @@ async function handleChat(req, res) {
 
   if (!upstream.ok) {
     const text = await upstream.text();
+    copyRetryAfter(upstream, res);
     return sendJson(res, upstream.status, safeJson(text));
   }
 
@@ -116,7 +122,65 @@ async function handleChat(req, res) {
   }
 }
 
+async function handleResponses(req, res) {
+  const body = JSON.parse(await readBody(req));
+  const wantsStream = body.stream === true;
+
+  if (typeof body.model === 'string' && body.model.startsWith(GO_MODEL_PREFIX)) {
+    log().debug({ provider: 'go', stream: wantsStream }, 'handling responses');
+    return await handleGoResponses(req, res, body);
+  }
+
+  if (isDecisionModel(body.model)) {
+    return sendJson(res, 400, {
+      error: {
+        type: 'unsupported_model',
+        message: `${body.model} is a decision model. POST {state, questions} to /v1/systemone instead.`,
+      },
+    });
+  }
+
+  // Background mode returns before an answer exists. The free-tier gate needs a
+  // live stream, so the bridge cannot honestly emulate it.
+  if (body.background === true) {
+    return sendJson(res, 400, {
+      error: {
+        type: 'unsupported_parameter',
+        message: 'background responses are not supported by the bridge',
+      },
+    });
+  }
+
+  const { tools, injectedName } = injectResponsesGateTool(body);
+  log().debug({
+    provider: 'opencode', stream: wantsStream, toolCount: tools.length,
+    injectedGateTool: Boolean(injectedName),
+  }, 'handling responses');
+
+  const upstream = await callResponses({ ...body, tools });
+
+  if (!upstream.ok) {
+    const text = await upstream.text();
+    copyRetryAfter(upstream, res);
+    return sendJson(res, upstream.status, safeJson(text));
+  }
+
+  if (wantsStream) {
+    await pipeResponsesStream(upstream, res, injectedName);
+  } else {
+    await sendBufferedResponses(upstream, res, injectedName);
+  }
+}
+
 async function handleGoChat(req, res, body) {
+  return await proxyGo(req, res, body, callGoChat);
+}
+
+async function handleGoResponses(req, res, body) {
+  return await proxyGo(req, res, body, callGoResponses);
+}
+
+async function proxyGo(req, res, body, callUpstream) {
   if (!config.goApiKey) {
     log().warn('Go provider key missing');
     return sendJson(res, 503, {
@@ -126,7 +190,7 @@ async function handleGoChat(req, res, body) {
 
   const abort = new AbortController();
   res.once('close', () => abort.abort());
-  const upstream = await callGoChat(body, req.headers['x-opencode-session'], abort.signal);
+  const upstream = await callUpstream(body, req.headers, abort.signal);
   const headers = { 'content-type': upstream.headers.get('content-type') ?? 'application/json' };
   const retryAfter = upstream.headers.get('retry-after');
   if (retryAfter) headers['retry-after'] = retryAfter;
@@ -171,6 +235,78 @@ async function sendBuffered(upstream, res, injectedName) {
 
   log().trace({ eventCount: events.length }, 'finished buffering chat events');
   sendJson(res, 200, aggregate(events, { injectedName }));
+}
+
+async function pipeResponsesStream(upstream, res, injectedName) {
+  res.writeHead(upstream.status, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  });
+
+  const filter = createResponsesFilter(injectedName);
+  let eventCount = 0;
+  let finished = false;
+
+  for await (const item of readEvents(upstream.body)) {
+    if (item.done) break;
+    for (const event of filter.rewrite(item.event)) {
+      eventCount++;
+      if (isTerminalResponsesEvent(event) || event.type === 'error') finished = true;
+      writeResponsesEvent(res, event);
+    }
+  }
+
+  if (!finished) {
+    writeResponsesEvent(res, {
+      type: 'error',
+      code: 'bridge_error',
+      message: 'upstream stream ended without a terminal response event',
+      param: null,
+    });
+  }
+
+  log().trace({ eventCount, terminal: finished }, 'finished streaming responses events');
+  res.end();
+}
+
+async function sendBufferedResponses(upstream, res, injectedName) {
+  const filter = createResponsesFilter(injectedName);
+  let response = null;
+  let errorEvent = null;
+
+  for await (const item of readEvents(upstream.body)) {
+    if (item.done) break;
+    for (const event of filter.rewrite(item.event)) {
+      if (isTerminalResponsesEvent(event)) response = event.response ?? response;
+      else if (event.type === 'error') errorEvent = event;
+    }
+  }
+
+  log().trace({ hasResponse: Boolean(response), upstreamError: Boolean(errorEvent) },
+    'finished buffering responses events');
+
+  if (response) return sendJson(res, 200, response);
+  if (errorEvent) {
+    return sendJson(res, 502, {
+      error: errorEvent.error ?? {
+        type: 'bridge_error',
+        message: errorEvent.message ?? 'upstream response failed',
+      },
+    });
+  }
+  return sendJson(res, 502, {
+    error: { type: 'bridge_error', message: 'upstream stream ended without a response' },
+  });
+}
+
+function writeResponsesEvent(res, event) {
+  res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+}
+
+function copyRetryAfter(upstream, res) {
+  const retryAfter = upstream.headers.get('retry-after');
+  if (retryAfter) res.setHeader('retry-after', retryAfter);
 }
 
 /**

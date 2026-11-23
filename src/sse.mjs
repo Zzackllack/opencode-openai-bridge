@@ -3,6 +3,7 @@
  * target the injected decoy tool, and rebuild a non-streaming completion for
  * clients that did not ask for `stream: true` (the gateway rejects those).
  */
+import { DECOY_NOTE } from './tools.mjs';
 
 export async function* readEvents(body) {
   const decoder = new TextDecoder();
@@ -25,17 +26,23 @@ export async function* readEvents(body) {
 }
 
 function parseBlock(block) {
-  const data = block
-    .split('\n')
-    .filter((line) => line.startsWith('data:'))
-    .map((line) => line.slice(5).trimStart())
-    .join('\n');
+  let name = null;
+  const data = [];
 
-  if (!data) return null;
-  if (data === '[DONE]') return { done: true };
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event:')) {
+      name = line.slice(6).trim();
+    } else if (line.startsWith('data:')) {
+      data.push(line.slice(5).trimStart());
+    }
+  }
+
+  const payload = data.join('\n');
+  if (!payload) return null;
+  if (payload === '[DONE]') return { done: true };
 
   try {
-    return { event: JSON.parse(data) };
+    return { event: JSON.parse(payload), name };
   } catch {
     return null;
   }
@@ -93,10 +100,6 @@ class ToolCallTracker {
       .map(([, entry]) => entry);
   }
 }
-
-const DECOY_NOTE =
-  "The model tried to call the bridge's internal 'read' tool, which was suppressed. " +
-  'Restate the request without asking for file access.';
 
 export function createFilter(injectedName) {
   const tracker = new ToolCallTracker(injectedName);

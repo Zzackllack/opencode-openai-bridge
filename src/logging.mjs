@@ -23,7 +23,7 @@ export function errorFields(error) {
   return { errorType: error.name, errorCode: error.cause?.code ?? error.code, source };
 }
 
-const routes = new Set(['/health', '/v1/models', '/v1/systemone', '/v1/chat/completions']);
+const routes = new Set(['/health', '/v1/models', '/v1/systemone', '/v1/chat/completions', '/v1/responses']);
 
 export function withAccessLog(handler) {
   return (req, res) => {

@@ -1,9 +1,10 @@
 # OpenCode → OpenAI bridge
 
 A small HTTP proxy for OpenCode inference and OpenCode Go. It provides an
-OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`), including **real tool calling**. It also
-forwards the free decision model (`jev-1.13-free`) on `/v1/systemone`, which is a
-different protocol and deliberately not part of the chat catalog.
+OpenAI-compatible API (`/v1/chat/completions`, `/v1/responses`, `/v1/models`),
+including **real tool calling**. It also forwards the free decision model
+(`jev-1.13-free`) on `/v1/systemone`, which is a different protocol and
+deliberately not part of the chat catalog.
 
 ## Runtime logs
 
@@ -75,6 +76,46 @@ tokens).
 - mints session ids by starting the CLI only until it writes a session row, then
   killing it (about half a second, no tokens spent on an answer)
 - re-mints once when the gateway answers 403
+- serves both OpenAI protocols from the same gate logic: Chat Completions
+  (`/v1/chat/completions`) and Responses (`/v1/responses`)
+
+## Responses API
+
+`/v1/responses` accepts the normal OpenAI Responses request shape (`input`,
+`instructions`, flat function tools, `previous_response_id`, …). Streaming
+clients get the upstream events unchanged, minus the bridge's decoy tool;
+non-streaming clients get the `response.completed` object.
+
+The gateway's free tier only accepts streamed requests, so the bridge always
+asks upstream for a stream and reassembles the response for `stream: false`.
+Background mode is therefore rejected for free models: the bridge cannot return
+a response id before the answer exists.
+
+```sh
+curl http://127.0.0.1:8787/v1/responses \
+  -H "Authorization: Bearer $BRIDGE_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{
+    "model": "big-pickle",
+    "input": "Summarize this change in one sentence.",
+    "stream": true
+  }'
+```
+
+The Python SDK works with either protocol:
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key=os.environ["BRIDGE_API_KEY"])
+answer = client.responses.create(model="big-pickle", input="hi")
+print(answer.output_text)
+```
+
+For Go models, native session headers sent by Codex and similar clients
+(`session_id`, `conversation_id`, `x-session-id`) are mapped to
+`x-opencode-session`, so conversations keep their prompt cache.
 
 ## Decision models (System One)
 
@@ -120,9 +161,10 @@ The answer keeps the question ids:
 ```
 
 Decision models are excluded from `/v1/models` by default
-(`OPENCODE_MODELS_EXCLUDE=jev-*`). They cannot answer chat completions, and
-listing them there only makes importers register a model that fails every call.
-A chat request naming one returns a 400 that points at `/v1/systemone`.
+(`OPENCODE_MODELS_EXCLUDE=jev-*`). They cannot answer Chat Completions or
+Responses requests, and listing them there only makes importers register a model
+that fails every call. A chat or Responses request naming one returns a 400 that
+points at `/v1/systemone`.
 
 ## Run
 
