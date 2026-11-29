@@ -4,7 +4,8 @@ A small HTTP proxy for OpenCode inference and OpenCode Go. It provides an
 OpenAI-compatible API (`/v1/chat/completions`, `/v1/responses`, `/v1/models`),
 including **real tool calling**. It also forwards the free decision model
 (`jev-1.13-free`) on `/v1/systemone`, which is a different protocol and
-deliberately not part of the chat catalog.
+deliberately not part of the chat catalog. A separate Copilot SDK API is
+available at `/v1/copilot/agent`; it is not included in the OpenAI model catalog.
 
 ## Runtime logs
 
@@ -113,6 +114,50 @@ answer = client.responses.create(model="big-pickle", input="hi")
 print(answer.output_text)
 ```
 
+## GitHub Copilot agent
+
+The bridge can invoke the official GitHub Copilot SDK as a separate agent API.
+It requires a GitHub token authorized for Copilot:
+
+```sh
+export COPILOT_GITHUB_TOKEN=...
+```
+
+The SDK uses this explicit token and does not fall back to a logged-in CLI
+account. Use a user-authorized OAuth token or an organization-enabled
+GitHub App installation token as documented by
+[GitHub](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate).
+Treat it as a secret. The bridge’s existing `BRIDGE_API_KEY` protects both
+Copilot routes.
+
+List models available to that account:
+
+```sh
+curl http://127.0.0.1:8787/v1/copilot/models \
+  -H "Authorization: Bearer $BRIDGE_API_KEY"
+```
+
+Send a prompt:
+
+```sh
+curl http://127.0.0.1:8787/v1/copilot/agent \
+  -H "Authorization: Bearer $BRIDGE_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"model":"auto","prompt":"Explain what an OpenAI-compatible bridge does."}'
+```
+
+The response contains `output_text`. Set `"stream": true` to receive
+`copilot.agent.started`, `copilot.agent.delta`, and
+`copilot.agent.completed` SSE events. This initial integration uses the SDK’s
+`empty` mode with no tools enabled, so it cannot read or modify bridge-host
+files or run commands. It is intentionally a separate API rather than a
+Chat Completions provider: the SDK manages agent sessions and tool execution,
+which do not have the same semantics as a raw model completion. Each request
+uses a fresh session; conversation history is not retained between requests.
+
+`COPILOT_RUNTIME_DIR` optionally selects the SDK runtime’s persistent state
+directory. It defaults to `~/.local/share/opencode/copilot-runtime`.
+
 For Go models, native session headers sent by Codex and similar clients
 (`session_id`, `conversation_id`, `x-session-id`) are mapped to
 `x-opencode-session`, so conversations keep their prompt cache.
@@ -217,7 +262,8 @@ client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key=os.environ["BRIDGE_
 
 ## Docker
 
-Set `BRIDGE_API_KEY` and optionally `OPENCODE_GO_API_KEY` in `.env` or in
+Set `BRIDGE_API_KEY` and optionally `OPENCODE_GO_API_KEY` and
+`COPILOT_GITHUB_TOKEN` in `.env` or in
 your deployment's runtime environment. Keep the bridge on a private network
 or behind HTTPS since the client key is sent in each request.
 
@@ -264,6 +310,8 @@ model catalog when it mints a session.
 | `PORT` | `8787` | listen port |
 | `BRIDGE_API_KEY` | required | Shared bearer token for clients |
 | `OPENCODE_GO_API_KEY` | unset | Key for the Go-enabled workspace |
+| `COPILOT_GITHUB_TOKEN` | unset | Explicit GitHub token for the Copilot SDK endpoints |
+| `COPILOT_RUNTIME_DIR` | `~/.local/share/opencode/copilot-runtime` | Copilot SDK runtime state directory |
 | `OPENCODE_PROJECT` | copied hash | `x-opencode-project` header |
 | `OPENCODE_UA` | `opencode/latest/2.0.29/cli` | user agent |
 | `OPENCODE_MINT_MODEL` | `opencode/big-pickle` | model used to mint a session |

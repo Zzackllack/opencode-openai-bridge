@@ -254,6 +254,7 @@ async function startBridge(t, { goEnabled = true, env = {} } = {}) {
       ...process.env,
       BRIDGE_API_KEY: bridgeKey,
       OPENCODE_GO_API_KEY: goEnabled ? goKey : '',
+      COPILOT_GITHUB_TOKEN: '',
       OPENCODE_UPSTREAM: upstream,
       OPENCODE_GO_BASE_URL: `${upstream}/go`,
       OPENCODE_GO_MODELS_URL: `${upstream}/go/models`,
@@ -303,6 +304,8 @@ test('authentication, Go discovery, and chat pass-through', { timeout: 10_000 },
     ['/v1/chat/completions', 'POST'],
     ['/v1/responses', 'POST'],
     ['/v1/systemone', 'POST'],
+    ['/v1/copilot/models', 'GET'],
+    ['/v1/copilot/agent', 'POST'],
   ]) {
     const response = await fetch(address + path, { method });
     assert.equal(response.status, 401);
@@ -346,6 +349,23 @@ test('authentication, Go discovery, and chat pass-through', { timeout: 10_000 },
   assert.equal(limited.headers.get('retry-after'), '5');
   assert.match(await limited.text(), /Go allowance exceeded/);
   assert.equal(requests.at(-1).path, '/go/chat/completions');
+});
+
+test('Copilot SDK endpoints remain explicit when no Copilot credential is configured', { timeout: 10_000 }, async (t) => {
+  const { address, requests } = await startBridge(t, { goEnabled: false });
+
+  const models = await fetch(address + '/v1/copilot/models', { headers: auth });
+  assert.equal(models.status, 503);
+  assert.match(await models.text(), /COPILOT_GITHUB_TOKEN/);
+
+  const response = await fetch(address + '/v1/copilot/agent', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'hello' }),
+  });
+  assert.equal(response.status, 503);
+  assert.match(await response.text(), /COPILOT_GITHUB_TOKEN/);
+  assert.equal(requests.length, 0);
 });
 
 test('Go model IDs fail explicitly when the subscription key is missing', { timeout: 10_000 }, async (t) => {

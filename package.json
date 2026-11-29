@@ -3,15 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "OpenAI-compatible endpoint for OpenCode inference and OpenCode Go",
+  "description": "OpenAI-compatible endpoint for OpenCode inference and OpenCode Go, plus a Copilot SDK agent API",
   "scripts": {
     "start": "node src/server.mjs",
     "test": "node --test"
   },
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.12"
   },
   "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.4",
     "pino": "^10.4.0"
   }
 }
