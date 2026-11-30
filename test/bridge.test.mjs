@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const bridgeKey = 'test-bridge-key';
 const goKey = 'test-go-key';
+const copilotKey = 'test-copilot-gateway-key';
+const copilotToken = 'test-copilot-session-token';
 const serverPath = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
 
 test('the bridge refuses to start without a client API key', async () => {
@@ -205,7 +207,7 @@ function parseEvents(raw) {
     });
 }
 
-async function startBridge(t, { goEnabled = true, env = {} } = {}) {
+async function startBridge(t, { goEnabled = true, copilotEnabled = false, env = {} } = {}) {
   const requests = [];
   const mock = createServer(async (req, res) => {
     let content = '';
@@ -223,12 +225,23 @@ async function startBridge(t, { goEnabled = true, env = {} } = {}) {
         data: [{ id: 'big-pickle' }, { id: 'jev-free' }, { id: 'claude-opus-4' }],
       }));
     }
+    if (req.url === '/copilot/auto') {
+      if (body.prompt === 'rate limit') {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '7' });
+        return res.end(JSON.stringify({ error: { message: copilotToken } }));
+      }
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({
+        selected_model: { id: 'github-picked-model' },
+        session_token: body.prompt === 'incomplete' ? undefined : copilotToken,
+      }));
+    }
     if (body.model === 'rate-limited') {
       res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' });
       return res.end('{"error":{"message":"Go allowance exceeded"}}');
     }
-    if (req.url === '/responses' || req.url === '/go/responses') {
-      if (req.url === '/go/responses' && !body.stream) {
+    if (['/responses', '/go/responses', '/copilot/v1/responses'].includes(req.url)) {
+      if (req.url !== '/responses' && !body.stream) {
         res.setHeader('content-type', 'application/json');
         const events = responsesEventsBody(body);
         return res.end(JSON.stringify(events.at(-1).response));
@@ -257,6 +270,8 @@ async function startBridge(t, { goEnabled = true, env = {} } = {}) {
       OPENCODE_UPSTREAM: upstream,
       OPENCODE_GO_BASE_URL: `${upstream}/go`,
       OPENCODE_GO_MODELS_URL: `${upstream}/go/models`,
+      COPILOT_GATEWAY_URL: copilotEnabled ? `${upstream}/copilot/` : '',
+      COPILOT_GATEWAY_API_KEY: copilotEnabled ? copilotKey : '',
       OPENCODE_MODELS_URL: `${upstream}/models`,
       OPENCODE_MODELS_EXCLUDE: 'jev-*',
       OPENCODE_MODELS_ALLOW: '',
@@ -358,6 +373,102 @@ test('Go model IDs fail explicitly when the subscription key is missing', { time
   assert.equal(response.status, 503);
   assert.match(await response.text(), /OPENCODE_GO_API_KEY/);
   assert.equal(requests.length, 0);
+});
+
+test('Copilot Auto discovers one alias and delegates both OpenAI protocols', { timeout: 10_000 }, async (t) => {
+  const { address, requests, logs } = await startBridge(t, { copilotEnabled: true });
+  const catalog = await fetch(address + '/v1/models', { headers: auth });
+  assert.equal(catalog.status, 200);
+  assert.deepEqual((await catalog.json()).data.filter(({ id }) => id.startsWith('copilot-')), [
+    { id: 'copilot-auto', object: 'model', created: 0, owned_by: 'github' },
+  ]);
+
+  const chat = {
+    model: 'copilot-auto',
+    messages: [
+      { role: 'system', content: 'Developer context' },
+      { role: 'user', content: [{ type: 'text', text: 'Use the tool' }] },
+      {
+        role: 'assistant',
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: 'Tool result' },
+    ],
+    tools: [{ type: 'function', function: { name: 'lookup' } }],
+  };
+  const completion = await fetch(address + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json', 'copilot-session-token': 'client-token' },
+    body: JSON.stringify(chat),
+  });
+  assert.equal(completion.status, 200);
+  assert.equal((await completion.json()).choices[0].message.tool_calls[0].id, 'mock-tool-call');
+  const [chatRoute, chatInference] = requests.slice(-2);
+  assert.equal(chatRoute.path, '/copilot/auto');
+  assert.deepEqual(chatRoute.body, { prompt: 'Use the tool' });
+  assert.equal(chatInference.path, '/copilot/v1/chat/completions');
+  assert.deepEqual(chatInference.body, { ...chat, model: 'github-picked-model' });
+
+  const input = { model: 'copilot-auto', input: 'another turn', stream: true };
+  const response = await responses(address, input);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/event-stream/);
+  const events = parseEvents(await response.text());
+  assert.equal(events.at(-1).type, 'response.completed');
+  assert.equal(events.at(-1).response.model, 'github-picked-model');
+  const [responsesRoute, responsesInference] = requests.slice(-2);
+  assert.equal(responsesRoute.path, '/copilot/auto');
+  assert.deepEqual(responsesRoute.body, { prompt: 'another turn' });
+  assert.equal(responsesInference.path, '/copilot/v1/responses');
+  assert.deepEqual(responsesInference.body, { ...input, model: 'github-picked-model' });
+
+  for (const { headers } of [chatRoute, responsesRoute]) {
+    assert.equal(headers.authorization, `Bearer ${copilotKey}`);
+    assert.equal(headers['copilot-session-token'], undefined);
+  }
+  for (const { headers } of [chatInference, responsesInference]) {
+    assert.equal(headers.authorization, `Bearer ${copilotKey}`);
+    assert.equal(headers['copilot-session-token'], copilotToken);
+  }
+  assert.ok(!JSON.stringify(logs).includes(copilotKey));
+  assert.ok(!JSON.stringify(logs).includes(copilotToken));
+});
+
+test('Copilot Auto stops before inference if routing fails', { timeout: 10_000 }, async (t) => {
+  const { address, requests } = await startBridge(t, { copilotEnabled: true });
+
+  const continued = await responses(address, { model: 'copilot-auto', previous_response_id: 'resp_1' });
+  assert.equal(continued.status, 400);
+  assert.equal((await continued.json()).error.param, 'previous_response_id');
+  assert.equal(requests.length, 0);
+
+  const limited = await responses(address, { model: 'copilot-auto', input: 'rate limit' });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), '7');
+  assert.ok(!(await limited.text()).includes(copilotToken));
+
+  const incomplete = await responses(address, { model: 'copilot-auto', input: 'incomplete' });
+  assert.equal(incomplete.status, 502);
+  assert.match((await incomplete.json()).error.message, /incomplete model selection/);
+  assert.deepEqual(requests.map(({ path }) => path), ['/copilot/auto', '/copilot/auto']);
+});
+
+test('Copilot Auto requires configuration and obeys model policy', { timeout: 10_000 }, async (t) => {
+  const disabled = await startBridge(t);
+  const unavailable = await responses(disabled.address, { model: 'copilot-auto', input: 'hello' });
+  assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).error.type, 'provider_unavailable');
+  assert.equal(disabled.requests.length, 0);
+
+  const blocked = await startBridge(t, {
+    copilotEnabled: true, env: { OPENCODE_MODELS_BLOCK: 'copilot-*' },
+  });
+  const catalog = await fetch(blocked.address + '/v1/models', { headers: auth });
+  assert.ok(!(await catalog.json()).data.some(({ id }) => id === 'copilot-auto'));
+  const denied = await responses(blocked.address, { model: 'copilot-auto', input: 'hello' });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).error.type, 'model_not_allowed');
+  assert.ok(!blocked.requests.some(({ path }) => path.startsWith('/copilot/')));
 });
 
 test('upstream failures and access logs share a request ID and omit payloads', { timeout: 10_000 }, async (t) => {
