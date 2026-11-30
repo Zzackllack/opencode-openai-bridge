@@ -24,7 +24,8 @@ services:
       BRIDGE_API_KEY: "${BRIDGE_API_KEY:?Set a bridge API key}"
       OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:-}"
       COPILOT_GATEWAY_URL: "${COPILOT_GATEWAY_URL:-}"
-      COPILOT_GATEWAY_API_KEY: "${COPILOT_GATEWAY_API_KEY:-}"
+      # Pass through the optional key supplied in the shell or project .env file.
+      COPILOT_GATEWAY_API_KEY:
       # Cost policy: glob lists, e.g. "*claude*" or "big-pickle,go-kimi-*".
       OPENCODE_MODELS_ALLOW: "${OPENCODE_MODELS_ALLOW:-}"
       OPENCODE_MODELS_BLOCK: "${OPENCODE_MODELS_BLOCK:-}"
