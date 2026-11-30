@@ -35,6 +35,51 @@ pay-as-you-go Extra Usage are managed in the OpenCode Console.
 [OpenCode Go](https://opencode.ai/docs/console/go/) ·
 [OpenCode client endpoints](https://opencode.ai/docs/console/harnesses#base-urls)
 
+## GitHub Copilot Auto
+
+The optional `copilot-auto` model uses GitHub Copilot's Auto router. GitHub
+supports Auto on the Student plan, including in Copilot CLI. This bridge uses
+the third-party `Ashesh3/copilot-api` gateway for GitHub sign-in and protocol
+translation. Each request asks GitHub to pick an eligible model, then sends the
+OpenAI request through the gateway with the model and session token GitHub
+returned. GitHub applies the account's Copilot usage limits.
+[GitHub Copilot plans](https://docs.github.com/en/copilot/get-started/plans) ·
+[Gateway compatibility](https://github.com/Ashesh3/copilot-api/blob/9da44c23affc05c6441efc2f99892d18674280c4/docs/copilot-api-compatibility.md)
+
+1. Set `BRIDGE_API_KEY` in `.env`. Build and start the optional gateway.
+
+   ```sh
+   docker compose --profile copilot build copilot-api
+   docker compose --profile copilot run --rm --no-deps copilot-api admin --setup-code
+   docker compose --profile copilot up -d copilot-api
+   ```
+
+2. Open `http://127.0.0.1:4141/dashboard`, enter the setup code, and add your
+   GitHub Education account. Use a single account so that Auto selection and
+   inference use the same Copilot entitlement. The gateway keeps the sign-in
+   in the `copilot-data` volume. Set `COPILOT_GATEWAY_PORT` if you need a
+   different localhost port for the dashboard. [Gateway setup](https://github.com/Ashesh3/copilot-api/blob/9da44c23affc05c6441efc2f99892d18674280c4/README.md#docker)
+3. Set `COPILOT_GATEWAY_URL=http://copilot-api:4141` and
+   `COPILOT_GATEWAY_API_KEY` to the gateway key from setup in `.env`. Restart the
+   bridge with `docker compose --profile copilot up -d --build bridge`. For a
+   gateway already running elsewhere, use its root URL without `/v1` and its key.
+
+Call `copilot-auto` using the bridge's `/v1` base URL and `BRIDGE_API_KEY`.
+
+```sh
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H "Authorization: Bearer $BRIDGE_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"copilot-auto","messages":[{"role":"user","content":"Say hello"}]}'
+```
+
+`copilot-auto` is also available on `/v1/responses`. Both endpoints pass through
+streaming and non-streaming replies, including tool calls. Send the full
+conversation on each turn. Copilot Auto can pick a different model on the next
+request, so the bridge rejects `previous_response_id`, `conversation`, and
+background mode for this model. Catalog and request policies match `copilot-auto`
+itself. Add that ID if you use a model allowlist.
+
 ## Why this shape
 
 The gateway at `https://opencode.ai/inference/openai/v1` is a normal OpenAI
@@ -264,6 +309,8 @@ model catalog when it mints a session.
 | `PORT` | `8787` | listen port |
 | `BRIDGE_API_KEY` | required | Shared bearer token for clients |
 | `OPENCODE_GO_API_KEY` | unset | Key for the Go-enabled workspace |
+| `COPILOT_GATEWAY_URL` | unset | Copilot gateway root URL, without `/v1` |
+| `COPILOT_GATEWAY_API_KEY` | unset | Bearer key set up in the Copilot gateway |
 | `OPENCODE_PROJECT` | copied hash | `x-opencode-project` header |
 | `OPENCODE_UA` | `opencode/latest/2.0.29/cli` | user agent |
 | `OPENCODE_MINT_MODEL` | `opencode/big-pickle` | model used to mint a session |

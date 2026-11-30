@@ -6,6 +6,7 @@ import { logger, log, withAccessLog, errorFields } from './logging.mjs';
 import { config } from './config.mjs';
 import { callChat, callResponses, callSystemOne, listModels } from './gateway.mjs';
 import { callGoChat, callGoResponses, GO_MODEL_PREFIX, listGoModels } from './opencode-go.mjs';
+import { callCopilot, COPILOT_AUTO_MODEL, copilotEnabled } from './copilot.mjs';
 import { aggregate, createFilter, readEvents } from './sse.mjs';
 import { createResponsesFilter, isTerminalResponsesEvent } from './responses.mjs';
 import { injectGateTool, injectResponsesGateTool } from './tools.mjs';
@@ -72,14 +73,23 @@ async function handleModels(res) {
     }) : null,
   ]);
 
-  if (standard.status !== 200 && !go) {
+  const copilot = copilotEnabled && isListedModel(COPILOT_AUTO_MODEL.id) ? [COPILOT_AUTO_MODEL] : [];
+  if (standard.status !== 200 && !go && !copilot.length) {
     return sendJson(res, standard.status, { error: { message: standard.body } });
   }
 
   const catalog = standard.status === 200
     ? filterModelList(standard.body)
     : { object: 'list', data: [] };
-  if (go) catalog.data = [...(catalog.data ?? []), ...go.filter((model) => isListedModel(model.id))];
+  const standardModels = Array.isArray(catalog?.data) ? catalog.data : null;
+  if (standardModels || go || copilot.length) {
+    const data = [
+      ...(standardModels ?? []).filter((model) => model.id !== COPILOT_AUTO_MODEL.id),
+      ...(go ?? []).filter((model) => isListedModel(model.id)),
+      ...copilot,
+    ];
+    return sendJson(res, 200, { ...catalog, data });
+  }
   return sendJson(res, 200, catalog);
 }
 
@@ -106,6 +116,10 @@ async function handleChat(req, res) {
   const wantsStream = body.stream === true;
 
   if (denyModel(res, body.model)) return;
+
+  if (body.model === COPILOT_AUTO_MODEL.id) {
+    return await proxyUpstream(res, (signal) => callCopilot('/chat/completions', body, signal));
+  }
 
   if (typeof body.model === 'string' && body.model.startsWith(GO_MODEL_PREFIX)) {
     log().debug({ provider: 'go', stream: wantsStream }, 'handling chat');
@@ -147,6 +161,10 @@ async function handleResponses(req, res) {
   const wantsStream = body.stream === true;
 
   if (denyModel(res, body.model)) return;
+
+  if (body.model === COPILOT_AUTO_MODEL.id) {
+    return await proxyUpstream(res, (signal) => callCopilot('/responses', body, signal));
+  }
 
   if (typeof body.model === 'string' && body.model.startsWith(GO_MODEL_PREFIX)) {
     log().debug({ provider: 'go', stream: wantsStream }, 'handling responses');
@@ -210,9 +228,17 @@ async function proxyGo(req, res, body, callUpstream) {
     });
   }
 
+  return await proxyUpstream(res, (signal) => callUpstream(body, req.headers, signal));
+}
+
+async function proxyUpstream(res, callUpstream) {
   const abort = new AbortController();
   res.once('close', () => abort.abort());
-  const upstream = await callUpstream(body, req.headers, abort.signal);
+  const upstream = await callUpstream(abort.signal);
+  if (res.destroyed) {
+    await upstream.body?.cancel();
+    return;
+  }
   const headers = { 'content-type': upstream.headers.get('content-type') ?? 'application/json' };
   const retryAfter = upstream.headers.get('retry-after');
   if (retryAfter) headers['retry-after'] = retryAfter;
@@ -391,7 +417,7 @@ server.listen(config.port, config.host, () => {
   logger.info({
     event: 'listening', host: config.host, port: server.address().port,
     logLevel: logger.level, staticSession: Boolean(config.staticSession),
-    goEnabled: Boolean(config.goApiKey),
+    goEnabled: Boolean(config.goApiKey), copilotEnabled,
     modelsAllow: config.modelsAllow, modelsBlock: config.modelsBlock,
   }, 'bridge listening');
 });

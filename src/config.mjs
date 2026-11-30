@@ -21,6 +21,8 @@ export const config = {
   goApiKey: process.env.OPENCODE_GO_API_KEY?.trim(),
   goBaseUrl: process.env.OPENCODE_GO_BASE_URL ?? 'https://opencode.ai/inference/go/openai/v1',
   goModelsUrl: process.env.OPENCODE_GO_MODELS_URL ?? 'https://opencode.ai/inference/go/v1/models',
+  copilotGatewayUrl: process.env.COPILOT_GATEWAY_URL?.trim().replace(/\/+$/, ''),
+  copilotGatewayKey: process.env.COPILOT_GATEWAY_API_KEY?.trim(),
 
   upstream: process.env.OPENCODE_UPSTREAM ?? 'https://opencode.ai/inference/openai/v1',
   modelsUrl: process.env.OPENCODE_MODELS_URL ?? 'https://opencode.ai/inference/v1/models',

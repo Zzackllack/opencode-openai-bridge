@@ -23,6 +23,9 @@ services:
       DEBUG: "${DEBUG:-0}"
       BRIDGE_API_KEY: "${BRIDGE_API_KEY:?Set a bridge API key}"
       OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:-}"
+      COPILOT_GATEWAY_URL: "${COPILOT_GATEWAY_URL:-}"
+      # Pass through the optional key supplied in the shell or project .env file.
+      COPILOT_GATEWAY_API_KEY:
       # Cost policy: glob lists, e.g. "*claude*" or "big-pickle,go-kimi-*".
       OPENCODE_MODELS_ALLOW: "${OPENCODE_MODELS_ALLOW:-}"
       OPENCODE_MODELS_BLOCK: "${OPENCODE_MODELS_BLOCK:-}"
@@ -35,5 +38,20 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  copilot-api:
+    profiles: [copilot]
+    build: https://github.com/Ashesh3/copilot-api.git#9da44c23affc05c6441efc2f99892d18674280c4
+    image: opencode-bridge-copilot-gateway:9da44c2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${COPILOT_GATEWAY_PORT:-4141}:4141"
+    environment:
+      COPILOT_HOST: 0.0.0.0
+    volumes:
+      - copilot-data:/app/data
+    security_opt:
+      - no-new-privileges:true
+
 volumes:
   opencode-data:
+  copilot-data:
