@@ -6,8 +6,10 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { beginRequestTrace, tapSse } from '../src/metrics.mjs';
 
 const bridgeKey = 'test-bridge-key';
 const goKey = 'test-go-key';
@@ -774,6 +776,12 @@ test('analytics stores request KPIs and serves windowed summaries', { timeout: 1
   assert.equal(huge.status, 400);
   assert.match((await huge.json()).error.message, /too large|positive/);
 
+  const outOfRange = await fetch(
+    address + '/v1/analytics/summary?from=9999999999999999',
+    { headers: auth },
+  );
+  assert.equal(outOfRange.status, 400);
+
   const conflicted = await fetch(
     address + '/v1/analytics/summary?window=1h&from=2000-01-01T00:00:00Z',
     { headers: auth },
@@ -817,6 +825,27 @@ test('analytics ignores malformed request bodies', { timeout: 10_000 }, async (t
     { headers: auth })).json();
   assert.equal(summary.totals.requests, 0);
   assert.deepEqual(summary.byProvider, []);
+});
+
+test('SSE tap drains complete blocks before enforcing its observation cap', async () => {
+  const res = new EventEmitter();
+  res.headersSent = false;
+  res.statusCode = 200;
+  res.writableFinished = false;
+  const trace = beginRequestTrace(res);
+
+  const usage = 'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":5}}\n\n';
+  const largeEvent = `data: {"choices":[{"delta":{"content":"${'x'.repeat(1024 * 1024)}"}}]}\n\n`;
+  const payload = Buffer.from(usage + largeEvent);
+  const forwarded = [];
+  for await (const chunk of tapSse(Readable.from([payload], { objectMode: false }), res)) {
+    forwarded.push(chunk);
+  }
+
+  assert.equal(Buffer.concat(forwarded).length, payload.length);
+  assert.equal(trace.inputTokens, 4);
+  assert.equal(trace.outputTokens, 5);
+  assert.equal(trace.usageReported, true);
 });
 
 test('analytics storage failure does not prevent startup', { timeout: 10_000 }, async (t) => {

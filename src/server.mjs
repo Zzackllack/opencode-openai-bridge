@@ -145,11 +145,19 @@ function handleAnalyticsSummary(searchParams, res) {
 
   if (!result) return analyticsUnavailable(res);
 
+  const fromDate = new Date(range.from);
+  const toDate = new Date(range.to);
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+    return sendJson(res, 400, {
+      error: { type: 'invalid_request_error', message: 'from/to must be valid timestamps' },
+    });
+  }
+
   const { totals, byModel, byProvider } = result;
   sendJson(res, 200, {
     generatedAt: new Date().toISOString(),
-    from: new Date(range.from).toISOString(),
-    to: new Date(range.to).toISOString(),
+    from: fromDate.toISOString(),
+    to: toDate.toISOString(),
     windowSeconds: Math.round((range.to - range.from) / 1000),
     totals,
     byModel,

@@ -14,6 +14,8 @@ const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_WINDOW_MS = DAY_MS;
 // Far beyond any retention window, but keeps arithmetic finite and predictable.
 const MAX_WINDOW_MS = 10 * 365 * DAY_MS;
+// JavaScript's Date range; larger values make toISOString() throw.
+const MAX_DATE_MS = 8.64e15;
 
 const WINDOW_PATTERN = /^(\d+)([mhdw])$/;
 const WINDOW_UNIT_MS = {
@@ -209,7 +211,8 @@ export function resolveAnalyticsWindow(searchParams) {
 function parseInstant(value, name) {
   if (/^\d+$/.test(value)) {
     const ms = Number(value);
-    if (Number.isFinite(ms)) return ms;
+    // JavaScript dates only support +/-8.64e15 ms; keep the value serializable.
+    if (Number.isFinite(ms) && ms >= 0 && ms <= MAX_DATE_MS) return ms;
   }
   const parsed = Date.parse(value);
   if (Number.isNaN(parsed)) {

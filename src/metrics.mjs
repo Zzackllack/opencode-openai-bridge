@@ -153,16 +153,15 @@ export async function* tapSse(source, res) {
   for await (const chunk of source) {
     if (!truncated) {
       buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+      let cut;
+      while ((cut = buffer.indexOf('\n\n')) !== -1) {
+        noteSseBlock(res, buffer.slice(0, cut));
+        buffer = buffer.slice(cut + 2);
+      }
       if (buffer.length > MAX_TAP_BUFFER) {
         // Upstream is not speaking SSE; stop observing so the buffer cannot grow.
         truncated = true;
         buffer = '';
-      } else {
-        let cut;
-        while ((cut = buffer.indexOf('\n\n')) !== -1) {
-          noteSseBlock(res, buffer.slice(0, cut));
-          buffer = buffer.slice(cut + 2);
-        }
       }
     }
     yield chunk;
