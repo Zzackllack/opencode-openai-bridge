@@ -11,15 +11,25 @@ import { aggregate, createFilter, readEvents } from './sse.mjs';
 import { createResponsesFilter, isTerminalResponsesEvent } from './responses.mjs';
 import { injectGateTool, injectResponsesGateTool } from './tools.mjs';
 import { filterModelList, isDecisionModel, isListedModel, isPermittedModel } from './models.mjs';
+import {
+  analyticsAvailable, initAnalytics, resolveAnalyticsWindow, summarize,
+} from './analytics.mjs';
+import {
+  beginRequestTrace, noteChatEvent, noteResponsesEvent, noteUsagePayload,
+  tapJson, tapSse, trackRequest,
+} from './metrics.mjs';
 
 if (!config.bridgeApiKey) {
   logger.fatal('BRIDGE_API_KEY is required.');
   process.exit(1);
 }
 
+initAnalytics();
+
 const apiKeyDigest = createHash('sha256').update(config.bridgeApiKey).digest();
 
 const server = createServer(withAccessLog(async (req, res) => {
+  beginRequestTrace(res);
   try {
     if (req.method === 'GET' && req.url === '/health') {
       return sendJson(res, 200, { ok: true, upstream: config.upstream });
@@ -35,6 +45,13 @@ const server = createServer(withAccessLog(async (req, res) => {
 
     if (req.method === 'GET' && req.url === '/v1/models') {
       return await handleModels(res);
+    }
+
+    if (req.method === 'GET' && req.url.startsWith('/v1/analytics/summary')) {
+      const url = new URL(req.url, 'http://bridge.local');
+      if (url.pathname === '/v1/analytics/summary') {
+        return handleAnalyticsSummary(url.searchParams, res);
+      }
     }
 
     if (req.method === 'POST' && req.url === '/v1/systemone') {
@@ -93,6 +110,47 @@ async function handleModels(res) {
   return sendJson(res, 200, catalog);
 }
 
+function handleAnalyticsSummary(searchParams, res) {
+  if (!analyticsAvailable()) {
+    return sendJson(res, 503, {
+      error: {
+        type: 'analytics_unavailable',
+        message: 'Analytics storage is disabled or unavailable.',
+      },
+    });
+  }
+
+  let range;
+  try {
+    range = resolveAnalyticsWindow(searchParams);
+  } catch (error) {
+    return sendJson(res, 400, {
+      error: { type: 'invalid_request_error', message: error.message },
+    });
+  }
+
+  const { totals, byModel, byProvider } = summarize(range);
+  sendJson(res, 200, {
+    generatedAt: new Date().toISOString(),
+    from: new Date(range.from).toISOString(),
+    to: new Date(range.to).toISOString(),
+    windowSeconds: Math.round((range.to - range.from) / 1000),
+    totals,
+    byModel,
+    byProvider,
+  });
+}
+
+/**
+ * Provider label for analytics. Model policy is checked before dispatch, so
+ * this must not require the provider to be configured.
+ */
+function providerFor(model) {
+  if (model === COPILOT_AUTO_MODEL.id) return 'copilot';
+  if (typeof model === 'string' && model.startsWith(GO_MODEL_PREFIX)) return 'go';
+  return 'opencode';
+}
+
 /**
  * The catalog filter only stops clients that build their picker from
  * /v1/models. Check every request too, so an allow/blocklist also holds for
@@ -112,8 +170,14 @@ function denyModel(res, model) {
 }
 
 async function handleChat(req, res) {
+  trackRequest(res, { route: 'chat.completions' });
   const body = JSON.parse(await readBody(req));
   const wantsStream = body.stream === true;
+  trackRequest(res, {
+    model: body.model,
+    provider: providerFor(body.model),
+    stream: wantsStream,
+  });
 
   if (denyModel(res, body.model)) return;
 
@@ -157,8 +221,14 @@ async function handleChat(req, res) {
 }
 
 async function handleResponses(req, res) {
+  trackRequest(res, { route: 'responses' });
   const body = JSON.parse(await readBody(req));
   const wantsStream = body.stream === true;
+  trackRequest(res, {
+    model: body.model,
+    provider: providerFor(body.model),
+    stream: wantsStream,
+  });
 
   if (denyModel(res, body.model)) return;
 
@@ -239,13 +309,21 @@ async function proxyUpstream(res, callUpstream) {
     await upstream.body?.cancel();
     return;
   }
-  const headers = { 'content-type': upstream.headers.get('content-type') ?? 'application/json' };
+  const contentType = upstream.headers.get('content-type') ?? 'application/json';
+  const headers = { 'content-type': contentType };
   const retryAfter = upstream.headers.get('retry-after');
   if (retryAfter) headers['retry-after'] = retryAfter;
   res.writeHead(upstream.status, headers);
 
-  if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), res);
-  else res.end();
+  if (!upstream.body) return res.end();
+
+  // The proxy must stay byte-transparent, so the tap observes a copy rather
+  // than rewriting events the way the OpenCode paths do.
+  const source = Readable.fromWeb(upstream.body);
+  const tapped = contentType.includes('text/event-stream')
+    ? tapSse(source, res)
+    : tapJson(source, res);
+  await pipeline(Readable.from(tapped, { objectMode: false }), res);
 }
 
 async function pipeStream(upstream, res, injectedName) {
@@ -261,6 +339,7 @@ async function pipeStream(upstream, res, injectedName) {
   for await (const item of readEvents(upstream.body)) {
     if (item.done) break;
     eventCount++;
+    noteChatEvent(res, item.event);
     res.write(`data: ${JSON.stringify(filter.rewrite(item.event))}\n\n`);
   }
 
@@ -278,6 +357,7 @@ async function sendBuffered(upstream, res, injectedName) {
   const events = [];
   for await (const item of readEvents(upstream.body)) {
     if (item.done) break;
+    noteChatEvent(res, item.event);
     events.push(item);
   }
 
@@ -298,6 +378,7 @@ async function pipeResponsesStream(upstream, res, injectedName) {
 
   for await (const item of readEvents(upstream.body)) {
     if (item.done) break;
+    noteResponsesEvent(res, item.event);
     for (const event of filter.rewrite(item.event)) {
       eventCount++;
       if (isTerminalResponsesEvent(event) || event.type === 'error') finished = true;
@@ -325,6 +406,7 @@ async function sendBufferedResponses(upstream, res, injectedName) {
 
   for await (const item of readEvents(upstream.body)) {
     if (item.done) break;
+    noteResponsesEvent(res, item.event);
     for (const event of filter.rewrite(item.event)) {
       if (isTerminalResponsesEvent(event)) response = event.response ?? response;
       else if (event.type === 'error') errorEvent = event;
@@ -363,6 +445,7 @@ function copyRetryAfter(upstream, res) {
  * passed through with its status and content type intact.
  */
 async function handleSystemOne(req, res) {
+  trackRequest(res, { route: 'systemone', provider: 'systemone' });
   let body;
   try {
     body = JSON.parse(await readBody(req));
@@ -372,9 +455,11 @@ async function handleSystemOne(req, res) {
       error: { type: 'invalid_request_error', message: 'body must be valid JSON' },
     });
   }
+  trackRequest(res, { model: body.model });
 
   const upstream = await callSystemOne(body);
   const text = await upstream.text();
+  noteUsagePayload(res, safeJson(text));
   res.writeHead(upstream.status, {
     'content-type': upstream.headers.get('content-type') ?? 'application/json',
     'content-length': Buffer.byteLength(text),
@@ -419,5 +504,6 @@ server.listen(config.port, config.host, () => {
     logLevel: logger.level, staticSession: Boolean(config.staticSession),
     goEnabled: Boolean(config.goApiKey), copilotEnabled,
     modelsAllow: config.modelsAllow, modelsBlock: config.modelsBlock,
+    analyticsEnabled: analyticsAvailable(),
   }, 'bridge listening');
 });

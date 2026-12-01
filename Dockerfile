@@ -18,7 +18,8 @@ WORKDIR /home/node
 # runtime user so the binary and its data directory stay writable.
 RUN curl -fsSL https://opencode.ai/v2/install \
       | bash -s -- --version "${OPENCODE_VERSION}" --no-modify-path \
- && mkdir -p /home/node/.local/share/opencode
+ && mkdir -p /home/node/.local/share/opencode \
+             /home/node/.local/share/opencode-openai-bridge
 
 ENV PATH="/home/node/.opencode/bin:${PATH}" \
     OPENCODE_DISABLE_AUTOUPDATE=1 \

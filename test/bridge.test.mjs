@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -209,6 +212,7 @@ function parseEvents(raw) {
 
 async function startBridge(t, { goEnabled = true, copilotEnabled = false, env = {} } = {}) {
   const requests = [];
+  const analyticsDir = mkdtempSync(join(tmpdir(), 'bridge-analytics-'));
   const mock = createServer(async (req, res) => {
     let content = '';
     for await (const chunk of req) content += chunk;
@@ -223,6 +227,14 @@ async function startBridge(t, { goEnabled = true, copilotEnabled = false, env = 
       return res.end(JSON.stringify({
         object: 'list',
         data: [{ id: 'big-pickle' }, { id: 'jev-free' }, { id: 'claude-opus-4' }],
+      }));
+    }
+    if (req.url === '/systemone') {
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({
+        model: body.model,
+        answers: {},
+        usage: { input_tokens: 9, output_tokens: 2 },
       }));
     }
     if (req.url === '/copilot/auto') {
@@ -250,10 +262,19 @@ async function startBridge(t, { goEnabled = true, copilotEnabled = false, env = 
     }
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      return res.end('data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n');
+      return res.end(
+        'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+        + 'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+        + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+        + 'data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}\n\n'
+        + 'data: [DONE]\n\n',
+      );
     }
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { tool_calls: [{ id: 'mock-tool-call' }] } }] }));
+    res.end(JSON.stringify({
+      choices: [{ message: { tool_calls: [{ id: 'mock-tool-call' }] } }],
+      usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
+    }));
   });
   mock.listen(0, '127.0.0.1');
   await once(mock, 'listening');
@@ -270,6 +291,7 @@ async function startBridge(t, { goEnabled = true, copilotEnabled = false, env = 
       OPENCODE_UPSTREAM: upstream,
       OPENCODE_GO_BASE_URL: `${upstream}/go`,
       OPENCODE_GO_MODELS_URL: `${upstream}/go/models`,
+      OPENCODE_SYSTEMONE_UPSTREAM: `${upstream}/systemone`,
       COPILOT_GATEWAY_URL: copilotEnabled ? `${upstream}/copilot/` : '',
       COPILOT_GATEWAY_API_KEY: copilotEnabled ? copilotKey : '',
       OPENCODE_MODELS_URL: `${upstream}/models`,
@@ -277,6 +299,8 @@ async function startBridge(t, { goEnabled = true, copilotEnabled = false, env = 
       OPENCODE_MODELS_ALLOW: '',
       OPENCODE_MODELS_BLOCK: '',
       OPENCODE_SESSION: 'ses_test_static',
+      ANALYTICS_ENABLED: 'true',
+      ANALYTICS_DB: join(analyticsDir, 'analytics.db'),
       HOST: '127.0.0.1',
       PORT: '0',
       LOG_LEVEL: 'trace',
@@ -285,6 +309,7 @@ async function startBridge(t, { goEnabled = true, copilotEnabled = false, env = 
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(() => child.kill());
+  t.after(() => rmSync(analyticsDir, { recursive: true, force: true }));
   const logs = [];
   const records = new EventEmitter();
   const address = await new Promise((resolve, reject) => {
@@ -674,4 +699,149 @@ test('model allowlist restricts the catalog and non-listed requests', { timeout:
   const missing = await chat(address, {});
   assert.equal(missing.status, 403);
   await missing.text();
+});
+
+test('analytics stores request KPIs and serves windowed summaries', { timeout: 10_000 }, async (t) => {
+  const { address } = await startBridge(t);
+
+  // Two OpenCode calls with upstream-reported usage: buffered and streamed.
+  await (await chat(address, { model: 'big-pickle' })).text();
+  await (await chat(address, { model: 'big-pickle', stream: true })).text();
+  // A proxied Go call with a non-streamed JSON body and usage.
+  await (await chat(address, { model: 'go-kimi-k3' })).text();
+  // An upstream failure.
+  await (await chat(address, { model: 'go-rate-limited' })).text();
+  // A local provider failure (Copilot gateway not configured).
+  await (await chat(address, { model: 'copilot-auto' })).text();
+
+  const response = await fetch(address + '/v1/analytics/summary?window=1h', { headers: auth });
+  assert.equal(response.status, 200);
+  const summary = await response.json();
+  assert.equal(summary.windowSeconds, 3600);
+  assert.equal(summary.totals.requests, 5);
+  assert.equal(summary.totals.successes, 3);
+  assert.equal(summary.totals.failures, 2);
+  assert.equal(summary.totals.successRate, 0.6);
+  assert.equal(summary.totals.inputTokens, 25);
+  assert.equal(summary.totals.outputTokens, 18);
+  assert.equal(summary.totals.requestsWithUsage, 3);
+  assert.ok(summary.totals.avgLatencyMs >= 0);
+  assert.ok(summary.totals.p95LatencyMs >= 0);
+  assert.ok(summary.totals.avgTtftMs >= 0);
+  assert.equal(summary.totals.requestsWithTtft, 2);
+
+  const bigPickle = summary.byModel.find(({ model }) => model === 'big-pickle');
+  assert.equal(bigPickle.requests, 2);
+  assert.equal(bigPickle.successRate, 1);
+  assert.equal(bigPickle.inputTokens, 22);
+  assert.equal(bigPickle.outputTokens, 14);
+  assert.equal(bigPickle.requestsWithUsage, 2);
+
+  const goModel = summary.byModel.find(({ model }) => model === 'go-kimi-k3');
+  assert.equal(goModel.successes, 1);
+  assert.equal(goModel.inputTokens, 3);
+  assert.equal(goModel.outputTokens, 4);
+
+  const opencode = summary.byProvider.find(({ provider }) => provider === 'opencode');
+  assert.equal(opencode.requests, 2);
+  assert.equal(opencode.successRate, 1);
+  assert.equal(opencode.requestsWithTtft, 2);
+
+  const go = summary.byProvider.find(({ provider }) => provider === 'go');
+  assert.equal(go.requests, 2);
+  assert.equal(go.successes, 1);
+  assert.equal(go.inputTokens, 3);
+
+  const empty = await fetch(
+    address + '/v1/analytics/summary?from=2000-01-01T00:00:00Z&to=2000-01-02T00:00:00Z',
+    { headers: auth },
+  );
+  assert.equal(empty.status, 200);
+  const emptySummary = await empty.json();
+  assert.equal(emptySummary.totals.requests, 0);
+  assert.equal(emptySummary.totals.successRate, null);
+  assert.equal(emptySummary.totals.avgLatencyMs, null);
+  assert.deepEqual(emptySummary.byModel, []);
+
+  const invalid = await fetch(address + '/v1/analytics/summary?window=always', { headers: auth });
+  assert.equal(invalid.status, 400);
+  assert.match((await invalid.json()).error.message, /window/);
+
+  const conflicted = await fetch(
+    address + '/v1/analytics/summary?window=1h&from=2000-01-01T00:00:00Z',
+    { headers: auth },
+  );
+  assert.equal(conflicted.status, 400);
+
+  const unauthorized = await fetch(address + '/v1/analytics/summary');
+  assert.equal(unauthorized.status, 401);
+});
+
+test('analytics can be disabled without affecting inference', { timeout: 10_000 }, async (t) => {
+  const { address } = await startBridge(t, { env: { ANALYTICS_ENABLED: 'false' } });
+
+  const completion = await chat(address, { model: 'big-pickle' });
+  assert.equal(completion.status, 200);
+  await completion.text();
+
+  const summary = await fetch(address + '/v1/analytics/summary', { headers: auth });
+  assert.equal(summary.status, 503);
+  assert.equal((await summary.json()).error.type, 'analytics_unavailable');
+});
+
+test('analytics storage failure does not prevent startup', { timeout: 10_000 }, async (t) => {
+  const { address } = await startBridge(t, {
+    env: { ANALYTICS_DB: '/dev/null/analytics.db' },
+  });
+
+  const completion = await chat(address, { model: 'big-pickle' });
+  assert.equal(completion.status, 200);
+  await completion.text();
+
+  const summary = await fetch(address + '/v1/analytics/summary', { headers: auth });
+  assert.equal(summary.status, 503);
+  assert.equal((await summary.json()).error.type, 'analytics_unavailable');
+});
+
+test('analytics captures usage from responses, System One, and proxied streams', { timeout: 10_000 }, async (t) => {
+  const { address } = await startBridge(t);
+
+  await (await responses(address, { model: 'big-pickle', input: 'hello', stream: true })).text();
+  await (await responses(address, { model: 'big-pickle', input: 'hello' })).text();
+  await (await fetch(address + '/v1/systemone', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'jev-1.13-free', state: 'hello', questions: {} }),
+  })).text();
+  await (await fetch(address + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'go-kimi-k3', stream: true }),
+  })).text();
+
+  const summary = await (await fetch(address + '/v1/analytics/summary?window=1h', { headers: auth })).json();
+  assert.equal(summary.totals.requests, 4);
+  assert.equal(summary.totals.successes, 4);
+  assert.equal(summary.totals.inputTokens, 30);
+  assert.equal(summary.totals.outputTokens, 23);
+  assert.equal(summary.totals.requestsWithUsage, 4);
+  assert.equal(summary.totals.requestsWithTtft, 3);
+
+  const systemone = summary.byProvider.find(({ provider }) => provider === 'systemone');
+  assert.equal(systemone.requests, 1);
+  assert.equal(systemone.inputTokens, 9);
+  assert.equal(systemone.outputTokens, 2);
+  assert.equal(systemone.requestsWithTtft, 0);
+
+  const go = summary.byProvider.find(({ provider }) => provider === 'go');
+  assert.equal(go.requests, 1);
+  assert.equal(go.inputTokens, 11);
+  assert.equal(go.outputTokens, 7);
+  assert.equal(go.requestsWithTtft, 1);
+
+  const opencode = summary.byProvider.find(({ provider }) => provider === 'opencode');
+  assert.equal(opencode.requests, 2);
+  assert.equal(opencode.inputTokens, 10);
+  assert.equal(opencode.outputTokens, 14);
+  assert.equal(opencode.requestsWithTtft, 2);
 });

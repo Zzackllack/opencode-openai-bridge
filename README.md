@@ -15,6 +15,60 @@ elapsed milliseconds, and whether the response finished. Upstream timings measur
 time to response headers. Trace also shows session mint lock acquisition, waits,
 and release. Set `LOG_LEVEL=info` for quieter access and operational logs.
 
+## Analytics
+
+The bridge records one row per inference request (`/v1/chat/completions`,
+`/v1/responses`, `/v1/systemone`) in a local SQLite database. It does not store
+prompts or answers: only the route, provider, model, HTTP status, success flag,
+token counts, total latency, and time to first token.
+
+```sh
+curl 'http://127.0.0.1:8787/v1/analytics/summary?window=24h' \
+  -H "Authorization: Bearer $BRIDGE_API_KEY"
+```
+
+```json
+{
+  "generatedAt": "2026-12-01T09:00:00.000Z",
+  "from": "2026-11-30T09:00:00.000Z",
+  "to": "2026-12-01T09:00:00.000Z",
+  "windowSeconds": 86400,
+  "totals": {
+    "requests": 42,
+    "successes": 41,
+    "failures": 1,
+    "successRate": 0.9762,
+    "inputTokens": 12800,
+    "outputTokens": 5300,
+    "requestsWithUsage": 41,
+    "avgLatencyMs": 845.2,
+    "p95LatencyMs": 2210,
+    "avgTtftMs": 312.4,
+    "requestsWithTtft": 38
+  },
+  "byModel": [{ "model": "big-pickle", "requests": 30, "successRate": 1, "avgLatencyMs": 801.4 }],
+  "byProvider": [{ "provider": "opencode", "requests": 30, "successRate": 1, "avgLatencyMs": 801.4 }]
+}
+```
+
+Each `byModel`/`byProvider` entry carries the same KPI keys as `totals`, plus
+the group id.
+
+- `window` accepts `15m`, `24h`, `7d`, or `4w` (default `24h`). Use
+  `from`/`to` instead for an absolute range; both take ISO 8601 timestamps or
+  epoch milliseconds.
+- `successRate` is a fraction. A request succeeds when the response finished
+  with a 2xx/3xx status; aborted streams and upstream errors are failures.
+- Token totals only include requests where the upstream reported usage.
+  `requestsWithUsage` shows that coverage. A streamed Go or Copilot response
+  that omits `usage` still counts as a request but contributes no tokens.
+- `avgTtftMs` only includes requests where the bridge saw a streamed output
+  token. Non-streamed System One and proxied JSON responses have no TTFT sample.
+- The database defaults to
+  `~/.local/share/opencode-openai-bridge/analytics.db`; the compose file keeps
+  it in the `bridge-data` volume. Rows older than `ANALYTICS_RETENTION_DAYS`
+  (default 30) are pruned. Set `ANALYTICS_ENABLED=false` to disable recording.
+
 ## API keys and OpenCode Go
 
 - Set `BRIDGE_API_KEY` to a random secret, for example one generated with
@@ -286,8 +340,9 @@ the host, so binding to it inside the container fails with `EADDRNOTAVAIL`.
 The image installs the OpenCode CLI as the container user (`node`, uid 1000) and
 pins it through the `OPENCODE_VERSION` build arg. That version is not cosmetic:
 the free-tier gate depends on the client shape of the CLI build, so bump it only
-after re-testing. A named volume keeps `~/.local/share/opencode` — the session
-database — across restarts, which avoids re-minting at boot.
+after re-testing. One named volume keeps `~/.local/share/opencode` — the session
+database — across restarts, which avoids re-minting at boot. A second volume
+keeps the analytics SQLite file.
 
 Without compose:
 
@@ -295,6 +350,7 @@ Without compose:
 docker build -t opencode-openai-bridge .
 docker run -d --name opencode-bridge -p 8787:8787 \
   -v opencode-data:/home/node/.local/share/opencode \
+  -v bridge-data:/home/node/.local/share/opencode-openai-bridge \
   opencode-openai-bridge
 ```
 
@@ -323,6 +379,9 @@ model catalog when it mints a session.
 | `OPENCODE_MODELS_BLOCK` | – | glob list of models hidden and rejected |
 | `LOG_LEVEL` | `trace` | Minimum severity: trace, debug, info, warn, error, fatal, or silent |
 | `DEBUG` | – | Legacy setting: `1` selects debug when LOG_LEVEL is unset |
+| `ANALYTICS_ENABLED` | `true` | Record per-request KPIs and serve `/v1/analytics/summary` |
+| `ANALYTICS_DB` | `~/.local/share/opencode-openai-bridge/analytics.db` | SQLite file for request metrics |
+| `ANALYTICS_RETENTION_DAYS` | `30` | Prune KPI rows older than this; `0` keeps them forever |
 
 `OPENCODE_SESSION` is the escape hatch for containers without the CLI: capture
 `x-opencode-session` from a real request once and pin it.

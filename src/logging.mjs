@@ -23,13 +23,17 @@ export function errorFields(error) {
   return { errorType: error.name, errorCode: error.cause?.code ?? error.code, source };
 }
 
-const routes = new Set(['/health', '/v1/models', '/v1/systemone', '/v1/chat/completions', '/v1/responses']);
+const routes = new Set([
+  '/health', '/v1/models', '/v1/analytics/summary', '/v1/systemone',
+  '/v1/chat/completions', '/v1/responses',
+]);
 
 export function withAccessLog(handler) {
   return (req, res) => {
     const requestId = randomUUID();
+    const pathname = req.url.split('?')[0];
     const requestLog = logger.child({
-      requestId, method: req.method, route: routes.has(req.url) ? req.url : 'unmatched',
+      requestId, method: req.method, route: routes.has(pathname) ? pathname : 'unmatched',
     });
     const start = performance.now();
     res.setHeader('x-request-id', requestId);
