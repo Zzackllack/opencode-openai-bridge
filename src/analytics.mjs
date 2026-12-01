@@ -12,6 +12,8 @@ import { errorFields, log } from './logging.mjs';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_WINDOW_MS = DAY_MS;
+// Far beyond any retention window, but keeps arithmetic finite and predictable.
+const MAX_WINDOW_MS = 10 * 365 * DAY_MS;
 
 const WINDOW_PATTERN = /^(\d+)([mhdw])$/;
 const WINDOW_UNIT_MS = {
@@ -189,9 +191,15 @@ export function resolveAnalyticsWindow(searchParams) {
       throw new Error('window must look like 15m, 24h, 7d or 4w');
     }
     const amount = Number(match[1]);
-    if (amount <= 0) throw new Error('window must be greater than zero');
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('window must be a positive number of minutes, hours, days, or weeks');
+    }
+    const span = amount * WINDOW_UNIT_MS[match[2]];
+    if (!Number.isFinite(span) || span > MAX_WINDOW_MS) {
+      throw new Error('window is too large (max 10y)');
+    }
     to = now;
-    from = to - amount * WINDOW_UNIT_MS[match[2]];
+    from = to - span;
   }
 
   if (to <= from) throw new Error('to must be after from');

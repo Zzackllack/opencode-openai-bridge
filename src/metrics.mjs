@@ -7,7 +7,8 @@ import { parseBlock } from './sse.mjs';
  * the final usage object. Nothing here stores prompts or response content.
  */
 const TRACE = Symbol('bridgeRequestTrace');
-const MAX_JSON_TAP_BYTES = 1024 * 1024;
+// Observation buffers are capped; forwarding always continues byte-for-byte.
+const MAX_TAP_BUFFER = 1024 * 1024;
 
 const RESPONSES_DELTA_TYPES = new Set([
   'response.output_text.delta',
@@ -147,17 +148,27 @@ function finishRequestTrace(res, trace) {
 export async function* tapSse(source, res) {
   const decoder = new TextDecoder();
   let buffer = '';
+  let truncated = false;
 
   for await (const chunk of source) {
-    buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
-    let cut;
-    while ((cut = buffer.indexOf('\n\n')) !== -1) {
-      noteSseBlock(res, buffer.slice(0, cut));
-      buffer = buffer.slice(cut + 2);
+    if (!truncated) {
+      buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+      if (buffer.length > MAX_TAP_BUFFER) {
+        // Upstream is not speaking SSE; stop observing so the buffer cannot grow.
+        truncated = true;
+        buffer = '';
+      } else {
+        let cut;
+        while ((cut = buffer.indexOf('\n\n')) !== -1) {
+          noteSseBlock(res, buffer.slice(0, cut));
+          buffer = buffer.slice(cut + 2);
+        }
+      }
     }
     yield chunk;
   }
 
+  if (truncated) return;
   buffer += decoder.decode();
   if (buffer) noteSseBlock(res, buffer);
 }
@@ -181,7 +192,7 @@ export async function* tapJson(source, res) {
   for await (const chunk of source) {
     if (!truncated) {
       text += decoder.decode(chunk, { stream: true });
-      if (text.length > MAX_JSON_TAP_BYTES) {
+      if (text.length > MAX_TAP_BUFFER) {
         truncated = true;
         text = '';
       }

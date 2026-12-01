@@ -767,6 +767,13 @@ test('analytics stores request KPIs and serves windowed summaries', { timeout: 1
   assert.equal(invalid.status, 400);
   assert.match((await invalid.json()).error.message, /window/);
 
+  const huge = await fetch(
+    address + '/v1/analytics/summary?window=' + '9'.repeat(400) + 'h',
+    { headers: auth },
+  );
+  assert.equal(huge.status, 400);
+  assert.match((await huge.json()).error.message, /too large|positive/);
+
   const conflicted = await fetch(
     address + '/v1/analytics/summary?window=1h&from=2000-01-01T00:00:00Z',
     { headers: auth },
@@ -787,6 +794,29 @@ test('analytics can be disabled without affecting inference', { timeout: 10_000 
   const summary = await fetch(address + '/v1/analytics/summary', { headers: auth });
   assert.equal(summary.status, 503);
   assert.equal((await summary.json()).error.type, 'analytics_unavailable');
+});
+
+test('analytics ignores malformed request bodies', { timeout: 10_000 }, async (t) => {
+  const { address } = await startBridge(t);
+
+  async function sendInvalid(path) {
+    const response = await fetch(address + path, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: '{"model":',
+    });
+    await response.text();
+    return response.status;
+  }
+
+  assert.equal(await sendInvalid('/v1/chat/completions'), 500);
+  assert.equal(await sendInvalid('/v1/responses'), 500);
+  assert.equal(await sendInvalid('/v1/systemone'), 400);
+
+  const summary = await (await fetch(address + '/v1/analytics/summary?window=1h',
+    { headers: auth })).json();
+  assert.equal(summary.totals.requests, 0);
+  assert.deepEqual(summary.byProvider, []);
 });
 
 test('analytics storage failure does not prevent startup', { timeout: 10_000 }, async (t) => {

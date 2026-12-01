@@ -54,9 +54,9 @@ curl 'http://127.0.0.1:8787/v1/analytics/summary?window=24h' \
 Each `byModel`/`byProvider` entry carries the same KPI keys as `totals`, plus
 the group id.
 
-- `window` accepts `15m`, `24h`, `7d`, or `4w` (default `24h`). Use
-  `from`/`to` instead for an absolute range; both take ISO 8601 timestamps or
-  epoch milliseconds.
+- `window` accepts `15m`, `24h`, `7d`, or `4w` (default `24h`, maximum span
+  10 years). Use `from`/`to` instead for an absolute range; both take ISO 8601
+  timestamps or epoch milliseconds.
 - `successRate` is a fraction. A request succeeds when the response finished
   with a 2xx/3xx status; aborted streams and upstream errors are failures.
 - Token totals only include requests where the upstream reported usage.

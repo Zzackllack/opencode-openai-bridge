@@ -47,10 +47,14 @@ const server = createServer(withAccessLog(async (req, res) => {
       return await handleModels(res);
     }
 
-    if (req.method === 'GET' && req.url.startsWith('/v1/analytics/summary')) {
-      const url = new URL(req.url, 'http://bridge.local');
-      if (url.pathname === '/v1/analytics/summary') {
-        return handleAnalyticsSummary(url.searchParams, res);
+    if (req.method === 'GET') {
+      const queryIndex = req.url.indexOf('?');
+      const path = queryIndex === -1 ? req.url : req.url.slice(0, queryIndex);
+      if (path === '/v1/analytics/summary') {
+        const searchParams = new URLSearchParams(
+          queryIndex === -1 ? '' : req.url.slice(queryIndex + 1),
+        );
+        return handleAnalyticsSummary(searchParams, res);
       }
     }
 
@@ -110,15 +114,17 @@ async function handleModels(res) {
   return sendJson(res, 200, catalog);
 }
 
+function analyticsUnavailable(res) {
+  return sendJson(res, 503, {
+    error: {
+      type: 'analytics_unavailable',
+      message: 'Analytics summary is unavailable.',
+    },
+  });
+}
+
 function handleAnalyticsSummary(searchParams, res) {
-  if (!analyticsAvailable()) {
-    return sendJson(res, 503, {
-      error: {
-        type: 'analytics_unavailable',
-        message: 'Analytics storage is disabled or unavailable.',
-      },
-    });
-  }
+  if (!analyticsAvailable()) return analyticsUnavailable(res);
 
   let range;
   try {
@@ -129,7 +135,17 @@ function handleAnalyticsSummary(searchParams, res) {
     });
   }
 
-  const { totals, byModel, byProvider } = summarize(range);
+  let result;
+  try {
+    result = summarize(range);
+  } catch (error) {
+    log().error(errorFields(error), 'analytics summary failed');
+    return analyticsUnavailable(res);
+  }
+
+  if (!result) return analyticsUnavailable(res);
+
+  const { totals, byModel, byProvider } = result;
   sendJson(res, 200, {
     generatedAt: new Date().toISOString(),
     from: new Date(range.from).toISOString(),
@@ -170,10 +186,10 @@ function denyModel(res, model) {
 }
 
 async function handleChat(req, res) {
-  trackRequest(res, { route: 'chat.completions' });
   const body = JSON.parse(await readBody(req));
   const wantsStream = body.stream === true;
   trackRequest(res, {
+    route: 'chat.completions',
     model: body.model,
     provider: providerFor(body.model),
     stream: wantsStream,
@@ -221,10 +237,10 @@ async function handleChat(req, res) {
 }
 
 async function handleResponses(req, res) {
-  trackRequest(res, { route: 'responses' });
   const body = JSON.parse(await readBody(req));
   const wantsStream = body.stream === true;
   trackRequest(res, {
+    route: 'responses',
     model: body.model,
     provider: providerFor(body.model),
     stream: wantsStream,
@@ -445,7 +461,6 @@ function copyRetryAfter(upstream, res) {
  * passed through with its status and content type intact.
  */
 async function handleSystemOne(req, res) {
-  trackRequest(res, { route: 'systemone', provider: 'systemone' });
   let body;
   try {
     body = JSON.parse(await readBody(req));
@@ -455,7 +470,7 @@ async function handleSystemOne(req, res) {
       error: { type: 'invalid_request_error', message: 'body must be valid JSON' },
     });
   }
-  trackRequest(res, { model: body.model });
+  trackRequest(res, { route: 'systemone', provider: 'systemone', model: body.model });
 
   const upstream = await callSystemOne(body);
   const text = await upstream.text();
