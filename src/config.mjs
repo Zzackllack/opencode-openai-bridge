@@ -9,6 +9,17 @@ function globList(value) {
     .filter(Boolean);
 }
 
+function envFlag(value, fallback) {
+  if (value == null || value === '') return fallback;
+  return !['0', 'false', 'no', 'off'].includes(value.trim().toLowerCase());
+}
+
+function nonNegativeNumber(value, fallback) {
+  if (value == null || value === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
 /**
  * Everything the bridge needs is either a constant copied from a real OpenCode
  * request or an env override. The project hash identifies a workspace to the
@@ -58,4 +69,11 @@ export const config = {
   staticSession: process.env.OPENCODE_SESSION ?? null,
 
   dbPath: process.env.OPENCODE_DB ?? join(homedir(), '.local/share/opencode/opencode.db'),
+
+  // Request KPIs are persisted in their own SQLite file so the OpenCode CLI
+  // database stays read-only. Docker persists this through a separate volume.
+  analyticsEnabled: envFlag(process.env.ANALYTICS_ENABLED, true),
+  analyticsDbPath:
+    process.env.ANALYTICS_DB?.trim() || join(homedir(), '.local/share/opencode-openai-bridge/analytics.db'),
+  analyticsRetentionDays: nonNegativeNumber(process.env.ANALYTICS_RETENTION_DAYS, 30),
 };

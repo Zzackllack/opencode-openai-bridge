@@ -25,7 +25,8 @@ export async function* readEvents(body) {
   if (tail) yield tail;
 }
 
-function parseBlock(block) {
+/** Shared with the analytics tap, which forwards raw bytes and only observes events. */
+export function parseBlock(block) {
   let name = null;
   const data = [];
 

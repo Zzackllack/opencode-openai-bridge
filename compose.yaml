@@ -29,12 +29,18 @@ services:
       # Cost policy: glob lists, e.g. "*claude*" or "big-pickle,go-kimi-*".
       OPENCODE_MODELS_ALLOW: "${OPENCODE_MODELS_ALLOW:-}"
       OPENCODE_MODELS_BLOCK: "${OPENCODE_MODELS_BLOCK:-}"
+      # Request KPI storage. Set ANALYTICS_ENABLED=false to turn it off.
+      ANALYTICS_ENABLED: "${ANALYTICS_ENABLED:-true}"
+      ANALYTICS_DB: "${ANALYTICS_DB:-/home/node/.local/share/opencode-openai-bridge/analytics.db}"
+      ANALYTICS_RETENTION_DAYS: "${ANALYTICS_RETENTION_DAYS:-30}"
       # Escape hatch if the CLI ever stops minting in the container: capture
       # x-opencode-session from a real request and pin it here.
       # OPENCODE_SESSION: "ses_..."
     volumes:
       # Sessions and the CLI's own state must survive restarts.
       - opencode-data:/home/node/.local/share/opencode
+      # SQLite file behind /v1/analytics/summary.
+      - bridge-data:/home/node/.local/share/opencode-openai-bridge
     security_opt:
       - no-new-privileges:true
 
@@ -54,4 +60,5 @@ services:
 
 volumes:
   opencode-data:
+  bridge-data:
   copilot-data:
